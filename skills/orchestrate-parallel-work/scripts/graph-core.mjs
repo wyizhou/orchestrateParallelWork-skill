@@ -630,6 +630,20 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
       .filter((run) => plan.nodes.find((item) => item.node_id === run.node_id)?.node_type !== "validation")
       .map((run) => run.agent_instance_id));
     if (nonValidationAgentIds.has(agentInstanceId)) throw new Error("validator agent instance must be distinct from every non-validation agent in the execution run");
+    const otherValidatorNodeIds = new Set(list(nodeRunRegistry.entries)
+      .filter((run) => run.agent_instance_id === agentInstanceId && plan.nodes.find((item) => item.node_id === run.node_id)?.node_type === "validation")
+      .map((run) => run.node_id)
+      .filter((priorNodeId) => priorNodeId !== nodeId));
+    if (otherValidatorNodeIds.size) throw new Error("validator agent instance must be distinct across validation nodes; reuse is allowed only for retries of the same validation node");
+    const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
+    const producerAgentIds = new Set(acceptedArtifactBindings(task, artifactRegistry).map((binding) => list(artifactRegistry.artifacts).find((artifact) =>
+      artifact.status === "accepted"
+      && artifact.artifact_contract_id === binding.artifact_contract_id
+      && artifact.artifact_id === binding.artifact_id
+      && artifact.artifact_version === binding.artifact_version
+      && artifact.digest === binding.digest
+    )?.producer?.agent_instance_id));
+    if (producerAgentIds.has(agentInstanceId)) throw new Error("validator agent instance must be distinct from every accepted artifact producer under validation");
   }
   const validatorHandoff = node.node_type === "validation" ? createValidatorHandoff(compiled, nodeId, artifactRegistry, {
     validatorAgentInstanceId: agentInstanceId,
@@ -685,6 +699,12 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
   const nonValidationAgentIds = new Set(list(nodeRunRegistry?.entries)
     .filter((run) => nodeMap.get(run.node_id)?.node_type !== "validation")
     .map((run) => run.agent_instance_id));
+  const validationNodesByAgent = new Map();
+  for (const run of list(nodeRunRegistry?.entries)) {
+    if (nodeMap.get(run.node_id)?.node_type !== "validation") continue;
+    if (!validationNodesByAgent.has(run.agent_instance_id)) validationNodesByAgent.set(run.agent_instance_id, new Set());
+    validationNodesByAgent.get(run.agent_instance_id).add(run.node_id);
+  }
   for (const [index, run] of list(nodeRunRegistry?.entries).entries()) {
     const node = nodeMap.get(run.node_id);
     if (!node) err(errors, "unknown_ref", `nodeRunRegistry.entries[${index}].node_id`, "unknown node");
@@ -695,18 +715,23 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     if (node?.node_type === "validation") {
       const at = `nodeRunRegistry.entries[${index}]`;
       if (run.agent_instance_id === coordinatorAgentId || nonValidationAgentIds.has(run.agent_instance_id)) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator must be distinct from the coordinator and every non-validation agent in the execution run");
+      if (validationNodesByAgent.get(run.agent_instance_id)?.size > 1) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator agent instance may serve retries of one validation node only, never distinct validation nodes");
       validateValidatorHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors);
       if (["submitted", "accepted", "integrated"].includes(run.status)) validateValidationObservations(compiled, node, run, at, errors);
     }
   }
-  const artifactsByContract = new Map(list(artifactRegistry?.artifacts).map((artifact) => [artifact.artifact_contract_id, artifact]));
   for (const run of list(nodeRunRegistry?.entries)) {
     const node = nodeMap.get(run.node_id);
     if (node?.node_type !== "validation") continue;
-    const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
-    for (const artifactRef of list(task?.validation_brief?.artifact_refs)) {
-      const producer = artifactsByContract.get(artifactRef)?.producer;
-      if (producer?.agent_instance_id === run.agent_instance_id) err(errors, "validator_independence", `nodeRunRegistry.${run.node_run_id}`, `validator also produced ${artifactRef}`);
+    for (const binding of list(run.validator_handoff?.artifact_bindings)) {
+      const artifact = list(artifactRegistry?.artifacts).find((candidate) =>
+        candidate.status === "accepted"
+        && candidate.artifact_contract_id === binding.artifact_contract_id
+        && candidate.artifact_id === binding.artifact_id
+        && candidate.artifact_version === binding.artifact_version
+        && candidate.digest === binding.digest
+      );
+      if (artifact?.producer?.agent_instance_id === run.agent_instance_id) err(errors, "validator_independence", `nodeRunRegistry.${run.node_run_id}`, `validator also produced ${binding.artifact_contract_id}`);
     }
   }
   const activeAgents = new Set(list(nodeRunRegistry?.entries).filter((run) => run.status === "active").map((run) => run.agent_instance_id));

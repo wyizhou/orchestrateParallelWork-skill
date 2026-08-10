@@ -390,7 +390,49 @@ test("validator agent identity is disjoint across every declared execution-run p
   assert(validateRuntimeRegistries(compiled, workerReuse.artifacts, workerReuse.runs).errors.some((item) => item.code === "validator_independence"));
 
   const producerReuse = validatorRuntime(compiled, { validatorAgent: "worker-1" });
-  assert(validateRuntimeRegistries(compiled, producerReuse.artifacts, producerReuse.runs).errors.some((item) => item.code === "validator_independence"));
+  producerReuse.runs.entries = [producerReuse.validatorRun];
+  assert(validateRuntimeRegistries(compiled, producerReuse.artifacts, producerReuse.runs).errors.some((item) => item.code === "validator_independence" && item.message.includes("also produced")));
+});
+
+test("distinct validation nodes cannot reuse one agent instance, while same-node retries can", () => {
+  const bundle = parallelBundle();
+  const compiled = compileBundle(bundle);
+  const approval = { ...approved(bundle, compiled.hash), approved_capacity: 6 };
+  const state = createExecutionState(compiled);
+  const runs = {
+    schema_version: "1.1", execution_run_id: state.execution_run_id,
+    coordinator_agent_instance_id: "coordinator", entries: [],
+  };
+  const artifacts = { schema_version: "1.1", execution_run_id: state.execution_run_id, artifacts: [] };
+  assert.deepEqual(markReadyNodes(compiled, state, approval, artifacts), ["validate-left", "validate-right"]);
+  const left = activateNode(compiled, state, approval, runs, "validate-left", "validator-shared", artifacts);
+  assert.throws(
+    () => activateNode(compiled, state, approval, runs, "validate-right", "validator-shared", artifacts),
+    /distinct across validation nodes/,
+  );
+  assert.equal(state.nodes["validate-right"].status, "ready");
+
+  const right = {
+    node_run_id: "plan-parallel-v1-validate-right-a1", node_id: "validate-right", attempt: 1,
+    agent_instance_id: "validator-shared", agent_type_id: "validator", status: "active",
+    input_artifacts: [], output_artifacts: [], self_checks: [],
+  };
+  right.validator_handoff = createValidatorHandoff(compiled, "validate-right", artifacts, {
+    validatorAgentInstanceId: right.agent_instance_id,
+    coordinatorAgentInstanceId: runs.coordinator_agent_instance_id,
+    approval,
+  });
+  runs.entries.push(right);
+  assert(validateRuntimeRegistries(compiled, artifacts, runs).errors.some((item) => item.code === "validator_independence" && item.message.includes("distinct validation nodes")));
+
+  runs.entries.pop();
+  left.status = "failed";
+  const retry = structuredClone(left);
+  retry.node_run_id = "plan-parallel-v1-validate-left-a2";
+  retry.attempt = 2;
+  retry.status = "active";
+  runs.entries.push(retry);
+  assert.equal(validateRuntimeRegistries(compiled, artifacts, runs).valid, true);
 });
 
 test("validator activation constructs its handoff before mutating execution state", () => {
@@ -404,6 +446,10 @@ test("validator activation constructs its handoff before mutating execution stat
   assert.deepEqual(markReadyNodes(compiled, state, approval, runtime.artifacts), ["validate"]);
   assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts), /distinct/);
   assert.equal(state.nodes.validate.status, "ready");
+  registry.entries = [];
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts), /artifact producer/);
+  assert.equal(state.nodes.validate.status, "ready");
+  registry.entries = [runtime.runs.entries[0]];
   runtime.artifacts.artifacts[0].status = "stale";
   assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts), /accepted artifact/);
   assert.equal(state.nodes.validate.status, "ready");

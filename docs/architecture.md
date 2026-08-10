@@ -94,7 +94,7 @@ effective_capacity = min(15, runtime_capacity, permission_capacity)
 
 Validator 第一轮必须运行在新的 Agent Instance 和零继承历史的全新上下文中。输入是从已批准事实合同确定性生成的 manifest，只包含验证与 Node ID、源计划身份、Validator/Coordinator 身份、功能点、模块、权威输入、精确 Artifact 绑定（contract ID、Artifact ID、accepted version、SHA-256 digest）、一致性步骤和事实型边界维度；不得包含实现者或 Coordinator 叙事、自评、已知结果/缺陷、修复框架或导向性结论。Codex 适配器要求首次 Validator 显式使用 `fork_turns: "none"`，省略、`"all"` 和正数 bounded history 均不允许。
 
-启动前按确定性序列化计算 `handoff_digest`。完整 manifest 以 `validator_handoff` 写入 Node Run，记录 `context_mode: "fresh"`、源 `plan_id`/`plan_version`/`plan_hash`、精确 `artifact_bindings` 以及 Validator/Coordinator Agent Instance；验证 Node 的 `input_artifacts` 复制相同的 Artifact contract ID、Artifact ID、version 和 digest。Validator 身份不得与 Coordinator、任何非验证 Agent 或待验证 Artifact 生产者相同；绑定、digest、身份或上下文证据缺失或不匹配会阻止启动和接受。每个边界检查必须记录实际生成样例：
+启动前按确定性序列化计算 `handoff_digest`。完整 manifest 以 `validator_handoff` 写入 Node Run，记录 `context_mode: "fresh"`、源 `plan_id`/`plan_version`/`plan_hash`、精确 `artifact_bindings` 以及 Validator/Coordinator Agent Instance；验证 Node 的 `input_artifacts` 复制相同的 Artifact contract ID、Artifact ID、version 和 digest。Validator 身份不得与 Coordinator、任何非验证 Agent、待验证 Artifact 生产者或另一验证 Node 相同；只有同一验证 Node 的重试可以复用其 Agent Instance。绑定、digest、身份或上下文证据缺失或不匹配会阻止启动和接受。每个边界检查必须记录实际生成样例：
 
 ```text
 case_id / partition / generated input or fixture reference

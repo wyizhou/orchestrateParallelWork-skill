@@ -104,7 +104,7 @@ Artifact Catalog 是批准前的计划契约；Artifact Registry 只登记实际
 
 不要向 Validator 提供实现者或 Coordinator 总结、自评、论证、推荐结论、预期结论、已知结果或缺陷导向、修复叙事，或任何继承的会话内容。Validator 默认只读，只输出 expected/observed、命令或步骤、退出码、状态、证据和覆盖缺口；不得修改产物。
 
-启动前按确定性序列化规则计算 `handoff_digest`，并把 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份记录到 Node Run `validator_handoff`；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作或生产待验证 Artifact 时，不得启动或接受该 Validator Run。宿主适配器必须把零历史要求映射为明确的首次 Validator 启动参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
+启动前按确定性序列化规则计算 `handoff_digest`，并把 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份记录到 Node Run `validator_handoff`；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作、生产待验证 Artifact 或服务另一验证 Node 时，不得启动或接受该 Validator Run；同一验证 Node 的重试可以复用其 Agent Instance。宿主适配器必须把零历史要求映射为明确的首次 Validator 启动参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
 
 Validator 必须把每个声明检查的实际 `case_id`、分区、生成输入或 fixture 引用、expected/observed、状态和证据写入 Node Run 的 `validation_observations`，并明确 `coverage_gaps`。缺少分区、样例数不足、存在失败样例或仍有覆盖缺口时，Validator Run 不得接受。
 

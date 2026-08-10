@@ -104,7 +104,7 @@ http://127.0.0.1:8088
 - **Graph**：完整 Nodes、Edges、拓扑波次和活动 Edge 动画。
 - **Tasks**：目标、范围、输入输出、测试/lint 门和边界维度。
 - **Artifacts**：计划契约、实际版本、路径、digest 与生产/消费关系。
-- **Runs**：Agent Instance、attempt、状态、自检、Node Run `validator_handoff`（全新上下文、来源计划、handoff digest、精确 Artifact 绑定与身份来源）和独立验证样例。
+- **Runs**：Agent Instance、attempt、状态、自检、Node Run `validator_handoff`（全新上下文、来源计划、handoff digest、精确 Artifact 绑定与身份来源）、跨验证 Node 的 Agent 唯一性和独立验证样例。
 - **Events**：追加式事实事件与运行 revision。
 
 ### 生命周期
