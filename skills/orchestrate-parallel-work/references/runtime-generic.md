@@ -30,9 +30,13 @@ Exact branch, workdir, or owned non-code scope:
 
 ## Pass context deliberately
 
-Give every executor a self-contained unit contract, authoritative inputs, accepted upstream outputs, exact ownership boundary, required validation, and permitted external effects. Use inherited or shared history only when the host supports it and the unit genuinely needs it; otherwise pass a minimal explicit handoff.
+Give every executor a self-contained unit contract, authoritative inputs, accepted upstream outputs, exact ownership boundary, required validation, and permitted external effects. Use inherited or shared history only for non-Validator units when the host supports it and the unit genuinely needs it; otherwise pass a minimal explicit handoff.
 
-Keep research, analysis, and independent validation contexts separate from implementer conclusions. A blind Validator receives the original goal, accepted contract, authoritative inputs, integrated artifact, and reproducible checks, but not expected conclusions or implementer self-assessments.
+Keep research, analysis, and independent validation contexts separate from implementer conclusions. A blind first-pass Validator always starts as a fresh Agent instance in a fresh context with no inherited parent or shared history. If the host cannot guarantee zero inherited history, do not launch the Validator; report that independent validation is unavailable rather than weakening the rule.
+
+Construct one deterministic factual handoff manifest from approved contracts. It contains only `schema_version`; `validation_id`; `node_id`; `context_mode: "fresh"`; `validator_agent_instance_id` and `coordinator_agent_instance_id`; exact source `plan_id`, `plan_version`, and `plan_hash`; feature point facts; modules; authoritative input references; exact accepted `artifact_bindings` (contract ID, Artifact ID, version, and SHA-256 digest); reproducible conformance steps; factual `boundary_checks`; and the canonical `handoff_digest`. Do not include implementer or Coordinator narrative, summaries, self-assessments, rationale, recommendations, expected conclusions, known results or defects, repair framing, claimed test status, or conversation history.
+
+Before launch, deterministically serialize the complete manifest, compute its SHA-256 `handoff_digest`, and verify every Artifact binding against the accepted Artifact Registry. Store the manifest as Node Run `validator_handoff`, and copy its exact Artifact bindings into the validation Node's `input_artifacts`. A reused Coordinator, non-validation, or producer Agent identity; inherited history; a stale or mismatched Artifact; or missing audit evidence blocks launch and acceptance.
 
 ## Isolate work safely
 

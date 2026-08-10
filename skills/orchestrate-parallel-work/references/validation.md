@@ -20,18 +20,24 @@ Store the exact command or step, exit code or observation, timestamp, result, an
 
 ## Generate a fact-only Validator brief
 
-Generate Validator input from approved contracts, never from implementer or coordinator narrative. Permit only:
+Generate the first-pass Validator handoff deterministically from approved factual contracts, never from implementer or Coordinator narrative. Launch a fresh Agent instance in a fresh context with no inherited conversation history. Store the complete manifest as Node Run `validator_handoff`; it permits only:
 
+- `schema_version`, `validation_id`, `node_id`, and `context_mode: "fresh"`;
+- `validator_agent_instance_id` and `coordinator_agent_instance_id` provenance;
+- `source_contract` containing the exact approved `plan_id`, `plan_version`, and `plan_hash`;
 - feature point IDs and factual expected behavior;
 - module names and paths;
 - authoritative input references;
-- Artifact references; and
+- exact Artifact bindings containing the Artifact contract ID, Artifact ID, accepted version, and SHA-256 digest;
 - reproducible conformance verification steps; and
-- factual boundary invariants with independently chosen inputs and reproducible steps.
+- factual boundary invariants with independently chosen inputs and reproducible steps; and
+- the canonical `handoff_digest` of the factual handoff content.
 
-Reject extra prose or fields containing implementation summaries, self-assessments, rationale, recommendations, expected conclusions, suspected defects, known-issue steering, or repair narratives. Do not give the Validator another Agent's conclusion or claimed test status before its blind first pass.
+Reject missing manifest fields and extra prose or fields containing implementation summaries, self-assessments, rationale, recommendations, expected conclusions, known results, suspected defects, known-issue steering, repair narratives, or parent-history content. Do not give the Validator another Agent's conclusion, claimed test status, or any prior conversation before its blind first pass.
 
-The Validator must not be an Agent instance that produced an Artifact under test. It defaults to read-only, cannot delegate, and cannot fix the deliverable.
+The Validator must use a new `agent_instance_id` that has not acted as Coordinator, any non-validation Agent, or producer of an Artifact under test in the execution run. It defaults to read-only, cannot delegate, and cannot fix the deliverable.
+
+Canonicalize the complete manifest with the runtime's declared deterministic serialization and calculate its SHA-256 `handoff_digest` before launch. Resolve every `artifact_bindings` entry against the accepted Artifact Registry and copy the same contract ID, Artifact ID, version, and digest into the validation Node's `input_artifacts`. A missing, stale, or mismatched binding blocks launch. The stored `validator_handoff` is the audit evidence for context mode, handoff digest, exact bindings, source plan, and both Agent identities. Missing audit evidence, inherited history, a non-fresh identity, or a manifest/digest mismatch prevents `active`, `accepted`, and `integrated` status.
 
 ## Require conformance and boundary validation
 
