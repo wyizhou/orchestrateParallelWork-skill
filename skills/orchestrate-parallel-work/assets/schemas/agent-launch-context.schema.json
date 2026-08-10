@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestrate-parallel-work.local/schemas/agent-launch-context.schema.json",
+  "title": "Codex Agent Launch Context v1",
+  "type": "object",
+  "required": ["launch_envelope", "launch_receipt"],
+  "properties": {
+    "launch_envelope": { "$ref": "#/$defs/launchEnvelope" },
+    "launch_receipt": { "$ref": "#/$defs/launchReceipt" }
+  },
+  "$defs": {
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "sourceContract": {
+      "type": "object",
+      "required": ["plan_id", "plan_version", "plan_hash", "task_id"],
+      "properties": {
+        "plan_id": { "type": "string", "minLength": 1 },
+        "plan_version": { "type": "integer", "minimum": 1 },
+        "plan_hash": { "$ref": "#/$defs/digest" },
+        "task_id": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
+    },
+    "launchEnvelope": {
+      "type": "object",
+      "required": ["schema_version", "runtime", "node_id", "node_type", "agent_type_id", "agent_instance_id", "context_mode", "fork_turns", "inherited_turn_count", "source_contract", "envelope_digest"],
+      "properties": {
+        "schema_version": { "const": "1.1" }, "runtime": { "const": "codex" },
+        "node_id": { "type": "string", "minLength": 1 }, "node_type": { "enum": ["work", "integration", "validation"] },
+        "agent_type_id": { "type": "string", "minLength": 1 }, "agent_instance_id": { "type": "string", "minLength": 1 },
+        "context_mode": { "const": "fresh" }, "fork_turns": { "const": "none" }, "inherited_turn_count": { "const": 0 },
+        "source_contract": { "$ref": "#/$defs/sourceContract" }, "envelope_digest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
+    },
+    "launchReceipt": {
+      "type": "object",
+      "required": ["schema_version", "runtime", "node_id", "agent_instance_id", "context_mode", "fork_turns", "inherited_turn_count", "host_launch_id", "host_receipt_ref", "receipt_source", "recorded_by_coordinator_agent_instance_id", "launch_envelope_digest", "receipt_digest"],
+      "properties": {
+        "schema_version": { "const": "1.1" }, "runtime": { "const": "codex" }, "node_id": { "type": "string", "minLength": 1 },
+        "agent_instance_id": { "type": "string", "minLength": 1 }, "context_mode": { "const": "fresh" }, "fork_turns": { "const": "none" }, "inherited_turn_count": { "const": 0 },
+        "host_launch_id": { "type": "string", "minLength": 1 }, "host_receipt_ref": { "type": "string", "minLength": 1 },
+        "receipt_source": { "const": "codex-host-launch-result" }, "recorded_by_coordinator_agent_instance_id": { "type": "string", "minLength": 1 },
+        "launch_envelope_digest": { "$ref": "#/$defs/digest" }, "receipt_digest": { "$ref": "#/$defs/digest" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

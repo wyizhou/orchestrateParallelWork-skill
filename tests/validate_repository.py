@@ -21,6 +21,8 @@ GLOBAL_ADD = f'npx --yes skills add "{MAIN_URL}" --agent codex claude-code --glo
 PROJECT_ADD = f'npx --yes skills add "{MAIN_URL}" --agent codex claude-code --yes'
 
 SCHEMAS = (
+    "agent-handoff.schema.json",
+    "agent-launch-context.schema.json",
     "agent-types.schema.json",
     "approval.schema.json",
     "artifact-catalog.schema.json",
@@ -29,6 +31,7 @@ SCHEMAS = (
     "node-run-registry.schema.json",
     "task-contract.schema.json",
     "validator-handoff.schema.json",
+    "validator-launch-context.schema.json",
 )
 
 REQUIRED = (
@@ -86,6 +89,12 @@ CASE_IDS = {
     "dashboard-survives-agent-turn",
     "dashboard-terminal-sync-then-close",
     "platform-rules-win",
+    "agent-type-stateless-template",
+    "all-node-fresh-launch-receipt",
+    "all-node-instance-uniqueness",
+    "retry-fresh-or-approved-reuse",
+    "agent-type-max-instances",
+    "task-local-agent-handoff",
 }
 
 

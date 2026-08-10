@@ -4,6 +4,8 @@ import path from "node:path";
 import process from "node:process";
 import {
   compileBundle,
+  createAgentHandoff,
+  createAgentLaunchEnvelope,
   createValidatorHandoff,
   createValidatorLaunchEnvelope,
   loadBundle,
@@ -15,11 +17,13 @@ function usage() {
   node graphctl.mjs validate <plan-directory> [--require-approval] [--json]
   node graphctl.mjs summary <plan-directory> [--json]
   node graphctl.mjs hash <plan-directory>
+  node graphctl.mjs agent-launch-envelope <plan-directory> --node <id> --agent-instance <id>
+  node graphctl.mjs agent-handoff <plan-directory> --node <id> --artifact-registry <file> --agent-instance <id> --coordinator-agent <id> --launch-receipt <file>
   node graphctl.mjs validator-launch-envelope <plan-directory> --node <id> --validator-agent <id>
   node graphctl.mjs validator-handoff <plan-directory> --node <id> --artifact-registry <file> --validator-agent <id> --coordinator-agent <id> --launch-receipt <file>
   node graphctl.mjs check-state <plan-directory> --artifact-registry <file> --node-run-registry <file> [--json]
 
-The tool is read-only. It never starts workers or changes plan state.`;
+The tool is read-only. It prepares and verifies evidence; it never calls the host, starts Agents, or changes plan state.`;
 }
 
 function parseArgs(argv) {
@@ -56,7 +60,7 @@ async function main() {
   }
   const directory = path.resolve(directoryValue);
   const bundle = await loadBundle(directory);
-  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || ["validator-launch-envelope", "validator-handoff"].includes(command) });
+  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || ["agent-launch-envelope", "agent-handoff", "validator-launch-envelope", "validator-handoff"].includes(command) });
   const json = flags.has("--json");
 
   if (command === "validate") {
@@ -69,6 +73,23 @@ async function main() {
   }
   if (command === "hash") {
     print(compiled.hash, false);
+    return 0;
+  }
+  if (command === "agent-launch-envelope") {
+    const nodeId = flags.get("--node");
+    const agentInstanceId = flags.get("--agent-instance");
+    if (!nodeId || !agentInstanceId) throw new Error("agent-launch-envelope requires node and agent instance");
+    print(createAgentLaunchEnvelope(compiled, nodeId, { agentInstanceId, approval: bundle.approval }), true);
+    return 0;
+  }
+  if (command === "agent-handoff") {
+    const artifactFile = flags.get("--artifact-registry");
+    const nodeId = flags.get("--node");
+    const agentInstanceId = flags.get("--agent-instance");
+    const coordinatorAgentInstanceId = flags.get("--coordinator-agent");
+    const launchReceiptFile = flags.get("--launch-receipt");
+    if (!artifactFile || !nodeId || !agentInstanceId || !coordinatorAgentInstanceId || !launchReceiptFile) throw new Error("agent-handoff requires node, artifact registry, agent instance, coordinator agent, and actual host launch receipt");
+    print(createAgentHandoff(compiled, nodeId, await readJson(path.resolve(artifactFile)), { agentInstanceId, coordinatorAgentInstanceId, launchReceipt: await readJson(path.resolve(launchReceiptFile)), approval: bundle.approval }), true);
     return 0;
   }
   if (command === "validator-launch-envelope") {

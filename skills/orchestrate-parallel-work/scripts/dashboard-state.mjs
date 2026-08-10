@@ -184,9 +184,22 @@ export async function loadSnapshot(runDir) {
   const acceptedRegistry = registry.filter((item) => ["accepted", "available", "integrated"].includes(item.status ?? "accepted"));
   const nodeRuns = arrayValue(nodeRunsRaw, "entries", "node_runs", "runs").map((item) => {
     const handoff = item.validator_handoff;
-    const receipt = handoff?.launch_context?.launch_receipt;
+    const agentHandoff = item.agent_handoff;
+    const launchContext = item.launch_context ?? agentHandoff?.launch_context ?? handoff?.launch_context;
+    const receipt = launchContext?.launch_receipt;
     return {
       ...item,
+      ...(launchContext ? { agent_audit: {
+        context_mode: receipt?.context_mode,
+        fork_turns: receipt?.fork_turns,
+        inherited_turn_count: receipt?.inherited_turn_count,
+        agent_instance_id: item.agent_instance_id,
+        launch_envelope_digest: receipt?.launch_envelope_digest,
+        host_launch_id: receipt?.host_launch_id,
+        host_receipt_ref: receipt?.host_receipt_ref,
+        handoff_digest: agentHandoff?.handoff_digest,
+        artifact_bindings: agentHandoff?.artifact_bindings,
+      } } : {}),
       ...(handoff ? { validator_audit: {
         validator_handoff: handoff,
         context_mode: handoff.context_mode,

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestrate-parallel-work.local/schemas/agent-handoff.schema.json",
+  "title": "Task-local Agent Handoff v1",
+  "type": "object",
+  "required": ["schema_version", "node_id", "agent_instance_id", "source_contract", "launch_context", "task_contract", "authoritative_input_refs", "artifact_bindings", "handoff_digest"],
+  "properties": {
+    "schema_version": { "const": "1.1" }, "node_id": { "type": "string", "minLength": 1 }, "agent_instance_id": { "type": "string", "minLength": 1 },
+    "source_contract": { "type": "object", "required": ["plan_id", "plan_version", "plan_hash", "task_id"], "properties": { "plan_id": { "type": "string" }, "plan_version": { "type": "integer", "minimum": 1 }, "plan_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, "task_id": { "type": "string" } }, "additionalProperties": false },
+    "launch_context": { "$ref": "agent-launch-context.schema.json" },
+    "task_contract": { "$ref": "task-contract.schema.json" },
+    "authoritative_input_refs": { "$ref": "task-contract.schema.json#/$defs/stringArray" },
+    "artifact_bindings": { "type": "array", "items": { "$ref": "validator-handoff.schema.json#/$defs/artifactBinding" } },
+    "handoff_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+  },
+  "additionalProperties": false
+}

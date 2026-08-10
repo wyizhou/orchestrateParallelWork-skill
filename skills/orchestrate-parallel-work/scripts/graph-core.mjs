@@ -110,6 +110,19 @@ export function computeValidatorLaunchReceiptDigest(receipt) {
   return `sha256:${createHash("sha256").update(stableStringify(launchReceiptProjection(receipt))).digest("hex")}`;
 }
 
+export const computeAgentLaunchEnvelopeDigest = computeValidatorLaunchEnvelopeDigest;
+export const computeAgentLaunchReceiptDigest = computeValidatorLaunchReceiptDigest;
+
+function agentHandoffProjection(handoff) {
+  const projection = structuredClone(handoff ?? {});
+  delete projection.handoff_digest;
+  return projection;
+}
+
+export function computeAgentHandoffDigest(handoff) {
+  return `sha256:${createHash("sha256").update(stableStringify(agentHandoffProjection(handoff))).digest("hex")}`;
+}
+
 function biasedValidatorText(value) {
   if (typeof value === "string") return BIASED_VALIDATOR_TEXT.some((pattern) => pattern.test(value));
   if (Array.isArray(value)) return value.some(biasedValidatorText);
@@ -318,6 +331,11 @@ export function validateBundle(bundle, { requireApproval = false } = {}) {
     if (node.node_type !== "validation" && role?.validator === true) err(errors, "validator", `graphPlan.nodes[${index}]`, "validator roles may only own validation nodes");
   }
   for (const role of roles) if (!referencedRoles.has(role.agent_type_id)) err(errors, "unused", `agentTypes.${role.agent_type_id}`, "agent type is unused");
+  const agentTypeFields = new Set(["agent_type_id", "title", "purpose", "capabilities", "allowed_tools", "permission_profile", "default_owned_scopes", "max_instances", "validator"]);
+  for (const role of roles) {
+    for (const key of Object.keys(role ?? {})) if (!agentTypeFields.has(key)) err(errors, "agent_type_template", `agentTypes.${role.agent_type_id}.${key}`, "Agent Type is a stateless capability/permission template and cannot carry mutable instance or conversation state");
+    if (!Number.isInteger(role.max_instances) || role.max_instances < 1 || role.max_instances >= HARD_AGENT_LIMIT) err(errors, "agent_type_capacity", `agentTypes.${role.agent_type_id}.max_instances`, "must be an integer from 1 through 14");
+  }
   for (const role of roles) if (role.validator === true) {
     if (role.permission_profile !== "read-only" || list(role.default_owned_scopes).length !== 0) err(errors, "validator", `agentTypes.${role.agent_type_id}`, "validator role must be read-only with no owned write scopes");
     if (list(role.allowed_tools).some((tool) => /(spawn|delegate|subagent|agent-tool)/i.test(tool))) err(errors, "validator", `agentTypes.${role.agent_type_id}.allowed_tools`, "validator role may not delegate");
@@ -506,15 +524,24 @@ function validatorNodeAndTask(compiled, nodeId) {
   return { node, task };
 }
 
-function deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId) {
-  const { task } = validatorNodeAndTask(compiled, nodeId);
-  if (!isNonEmpty(validatorAgentInstanceId)) throw new Error("validator agent instance id is required");
+function nodeAndTask(compiled, nodeId) {
+  const node = compiled.bundle.graphPlan.nodes.find((item) => item.node_id === nodeId);
+  if (!node) throw new Error(`unknown node: ${nodeId}`);
+  const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
+  if (!task) throw new Error(`${nodeId} has no Task Contract`);
+  return { node, task };
+}
+
+function deriveAgentLaunchEnvelope(compiled, nodeId, agentInstanceId) {
+  const { node, task } = nodeAndTask(compiled, nodeId);
+  if (!isNonEmpty(agentInstanceId)) throw new Error("agent instance id is required");
   const envelope = {
     schema_version: SCHEMA_VERSION,
     runtime: "codex",
     node_id: nodeId,
-    validation_id: task.validation_brief.validation_id,
-    validator_agent_instance_id: validatorAgentInstanceId,
+    node_type: node.node_type,
+    agent_type_id: node.agent_type_id,
+    agent_instance_id: agentInstanceId,
     context_mode: "fresh",
     fork_turns: "none",
     inherited_turn_count: 0,
@@ -522,10 +549,73 @@ function deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceI
       plan_id: compiled.bundle.graphPlan.plan_id,
       plan_version: compiled.bundle.graphPlan.plan_version,
       plan_hash: compiled.hash,
+      task_id: task.task_id,
     },
   };
-  envelope.envelope_digest = computeValidatorLaunchEnvelopeDigest(envelope);
+  envelope.envelope_digest = computeAgentLaunchEnvelopeDigest(envelope);
   return envelope;
+}
+
+export function createAgentLaunchEnvelope(compiled, nodeId, options = {}) {
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating an agent launch envelope");
+  return deriveAgentLaunchEnvelope(compiled, nodeId, options.agentInstanceId);
+}
+
+function validateAgentLaunchReceipt(envelope, receipt, coordinatorAgentInstanceId) {
+  const allowed = new Set(["schema_version", "runtime", "node_id", "agent_instance_id", "context_mode", "fork_turns", "inherited_turn_count", "host_launch_id", "host_receipt_ref", "receipt_source", "recorded_by_coordinator_agent_instance_id", "launch_envelope_digest", "receipt_digest"]);
+  if (!isObject(receipt)) throw new Error("Codex agent launch receipt is required after the actual host launch");
+  for (const key of Object.keys(receipt)) if (!allowed.has(key)) throw new Error(`Codex agent launch receipt contains unsupported field ${key}`);
+  if (receipt.schema_version !== SCHEMA_VERSION || receipt.runtime !== "codex") throw new Error("Codex agent launch receipt must identify schema 1.1 and runtime codex");
+  if (receipt.node_id !== envelope.node_id || receipt.agent_instance_id !== envelope.agent_instance_id) throw new Error("Codex agent launch receipt must match the requested Node and Agent instance");
+  if (receipt.context_mode !== "fresh" || receipt.fork_turns !== "none" || receipt.inherited_turn_count !== 0) throw new Error("Codex agent launch receipt must prove context_mode fresh, fork_turns none, and zero inherited turns");
+  if (!isNonEmpty(receipt.host_launch_id) || !isNonEmpty(receipt.host_receipt_ref) || receipt.receipt_source !== "codex-host-launch-result") throw new Error("Codex agent launch receipt must reference the actual Codex host launch result");
+  if (receipt.recorded_by_coordinator_agent_instance_id !== coordinatorAgentInstanceId) throw new Error("Codex agent launch receipt must identify the Coordinator as recorder");
+  if (receipt.launch_envelope_digest !== envelope.envelope_digest) throw new Error("Codex agent launch receipt must bind the exact launch envelope digest");
+  if (!SHA256_PATTERN.test(receipt.receipt_digest) || receipt.receipt_digest !== computeAgentLaunchReceiptDigest(receipt)) throw new Error("Codex agent launch receipt digest must match its canonical content");
+}
+
+function acceptedInputArtifactBindings(compiled, nodeId, artifactRegistry) {
+  const contractIds = list(compiled.bundle.graphPlan.edges)
+    .filter((edge) => edge.kind === "data" && edge.to?.node_id === nodeId)
+    .map((edge) => edge.artifact_contract_ref).sort();
+  return contractIds.map((artifactContractId) => {
+    const matches = list(artifactRegistry?.artifacts).filter((artifact) => artifact.artifact_contract_id === artifactContractId && artifact.status === "accepted");
+    if (matches.length !== 1) throw new Error(`agent handoff requires exactly one accepted artifact for ${artifactContractId}`);
+    const artifact = matches[0];
+    if (!isNonEmpty(artifact.artifact_id) || !Number.isInteger(artifact.artifact_version) || artifact.artifact_version < 1 || !SHA256_PATTERN.test(artifact.digest)) throw new Error(`accepted artifact ${artifactContractId} lacks an exact id, version, or sha256 digest`);
+    return { artifact_contract_id: artifactContractId, artifact_id: artifact.artifact_id, artifact_version: artifact.artifact_version, digest: artifact.digest };
+  });
+}
+
+function deriveAgentHandoff(compiled, nodeId, artifactRegistry, { agentInstanceId, coordinatorAgentInstanceId, launchReceipt } = {}) {
+  const { node, task } = nodeAndTask(compiled, nodeId);
+  if (node.node_type === "validation") throw new Error("validation Nodes require the fact-only Validator handoff, not a general Task Contract handoff");
+  const launchEnvelope = deriveAgentLaunchEnvelope(compiled, nodeId, agentInstanceId);
+  validateAgentLaunchReceipt(launchEnvelope, launchReceipt, coordinatorAgentInstanceId);
+  const handoff = {
+    schema_version: SCHEMA_VERSION,
+    node_id: nodeId,
+    agent_instance_id: agentInstanceId,
+    source_contract: structuredClone(launchEnvelope.source_contract),
+    launch_context: { launch_envelope: launchEnvelope, launch_receipt: structuredClone(launchReceipt) },
+    task_contract: structuredClone(task),
+    authoritative_input_refs: structuredClone(task.authoritative_inputs),
+    artifact_bindings: acceptedInputArtifactBindings(compiled, nodeId, artifactRegistry),
+  };
+  handoff.handoff_digest = computeAgentHandoffDigest(handoff);
+  return handoff;
+}
+
+export function createAgentHandoff(compiled, nodeId, artifactRegistry, options = {}) {
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating an agent handoff");
+  return deriveAgentHandoff(compiled, nodeId, artifactRegistry, options);
+}
+
+function deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId) {
+  validatorNodeAndTask(compiled, nodeId);
+  return deriveAgentLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId);
 }
 
 export function createValidatorLaunchEnvelope(compiled, nodeId, options = {}) {
@@ -535,16 +625,7 @@ export function createValidatorLaunchEnvelope(compiled, nodeId, options = {}) {
 }
 
 function validateValidatorLaunchReceipt(envelope, receipt, coordinatorAgentInstanceId) {
-  const allowed = new Set(["schema_version", "runtime", "node_id", "validator_agent_instance_id", "context_mode", "fork_turns", "inherited_turn_count", "host_launch_id", "host_receipt_ref", "receipt_source", "recorded_by_coordinator_agent_instance_id", "launch_envelope_digest", "receipt_digest"]);
-  if (!isObject(receipt)) throw new Error("Codex validator launch receipt is required after the actual host launch");
-  for (const key of Object.keys(receipt)) if (!allowed.has(key)) throw new Error(`Codex validator launch receipt contains unsupported field ${key}`);
-  if (receipt.schema_version !== SCHEMA_VERSION || receipt.runtime !== "codex") throw new Error("Codex validator launch receipt must identify schema 1.1 and runtime codex");
-  if (receipt.node_id !== envelope.node_id || receipt.validator_agent_instance_id !== envelope.validator_agent_instance_id) throw new Error("Codex validator launch receipt must match the requested Node and Agent instance");
-  if (receipt.context_mode !== "fresh" || receipt.fork_turns !== "none" || receipt.inherited_turn_count !== 0) throw new Error("Codex validator launch receipt must prove context_mode fresh, fork_turns none, and zero inherited turns");
-  if (!isNonEmpty(receipt.host_launch_id) || !isNonEmpty(receipt.host_receipt_ref) || receipt.receipt_source !== "codex-host-launch-result") throw new Error("Codex validator launch receipt must reference the actual Codex host launch result");
-  if (receipt.recorded_by_coordinator_agent_instance_id !== coordinatorAgentInstanceId) throw new Error("Codex validator launch receipt must identify the handoff Coordinator as recorder");
-  if (receipt.launch_envelope_digest !== envelope.envelope_digest) throw new Error("Codex validator launch receipt must bind the exact launch envelope digest");
-  if (!SHA256_PATTERN.test(receipt.receipt_digest) || receipt.receipt_digest !== computeValidatorLaunchReceiptDigest(receipt)) throw new Error("Codex validator launch receipt digest must match its canonical content");
+  validateAgentLaunchReceipt(envelope, receipt, coordinatorAgentInstanceId);
 }
 
 function acceptedArtifactBindings(task, artifactRegistry) {
@@ -572,7 +653,7 @@ function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
   const { task } = validatorNodeAndTask(compiled, nodeId);
   if (!isNonEmpty(validatorAgentInstanceId) || !isNonEmpty(coordinatorAgentInstanceId)) throw new Error("validator and coordinator agent instance ids are required");
   const brief = task.validation_brief;
-  const launchEnvelope = deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId);
+  const launchEnvelope = deriveAgentLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId);
   validateValidatorLaunchReceipt(launchEnvelope, launchReceipt, coordinatorAgentInstanceId);
   const handoff = {
     schema_version: SCHEMA_VERSION,
@@ -609,8 +690,17 @@ export function createValidatorHandoff(compiled, nodeId, artifactRegistry, optio
 
 export function deriveSummary(bundle, suppliedWaves) {
   const waves = suppliedWaves ?? topo(list(bundle.graphPlan?.nodes), list(bundle.graphPlan?.edges), []).waves;
-  const maxWave = Math.max(0, ...waves.map((wave) => wave.length));
   const capacity = effectiveCapacity(bundle.graphPlan.capacity);
+  const nodes = new Map(list(bundle.graphPlan?.nodes).map((node) => [node.node_id, node]));
+  const typeLimits = new Map(list(bundle.agentTypes?.agent_types).map((agentType) => [agentType.agent_type_id, agentType.max_instances]));
+  const peakWithCoordinator = Math.max(1, ...waves.map((wave) => {
+    const counts = new Map();
+    for (const nodeId of wave) {
+      const typeId = nodes.get(nodeId)?.agent_type_id;
+      counts.set(typeId, (counts.get(typeId) ?? 0) + 1);
+    }
+    return 1 + [...counts].reduce((sum, [typeId, count]) => sum + Math.min(count, typeLimits.get(typeId) ?? count), 0);
+  }));
   const hasParallel = waves.some((wave) => wave.length > 1);
   const hasSerial = waves.length > 1;
   return {
@@ -619,7 +709,7 @@ export function deriveSummary(bundle, suppliedWaves) {
     edge_count: list(bundle.graphPlan?.edges).length,
     task_count: list(bundle.tasks).length,
     planned_artifact_count: list(bundle.artifactCatalog?.artifacts).length,
-    estimated_peak_agents: Math.min(capacity, maxWave > 0 ? maxWave + 1 : 1),
+    estimated_peak_agents: Math.min(capacity, peakWithCoordinator),
     execution_shape: hasParallel && hasSerial ? "hybrid" : hasParallel ? "parallel" : "serial",
     orchestration_profile: bundle.graphPlan.execution_profile?.mode,
   };
@@ -692,17 +782,18 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
   const coordinator = nodeRunRegistry.coordinator_agent_instance_id;
   if (!isNonEmpty(coordinator)) throw new Error("node run registry must identify the coordinator agent");
   const node = plan.nodes.find((item) => item.node_id === nodeId);
+  if (agentInstanceId === coordinator) throw new Error("every Node Agent instance must be distinct from the Coordinator");
+  const priorIdentityRuns = list(nodeRunRegistry.entries).filter((run) => run.agent_instance_id === agentInstanceId);
+  if (priorIdentityRuns.some((run) => run.node_id !== nodeId)) throw new Error("every different Node must use a distinct Agent instance across the full execution-run history");
+  const attempt = state.nodes[nodeId].attempt + 1;
+  if (priorIdentityRuns.length) {
+    const priorAttempt = Math.max(...priorIdentityRuns.map((run) => run.attempt));
+    const exception = list(approval.approved_agent_instance_reuse_exceptions).find((item) =>
+      item.node_id === nodeId && item.from_attempt === priorAttempt && item.to_attempt === attempt
+      && item.agent_instance_id === agentInstanceId && isNonEmpty(item.reason));
+    if (!exception) throw new Error("retry Agent instances must be fresh unless an exact approval-bound reuse exception names the Node, attempts, instance, and reason");
+  }
   if (node.node_type === "validation") {
-    if (agentInstanceId === coordinator) throw new Error("validator agent instance must be distinct from the coordinator");
-    const nonValidationAgentIds = new Set(list(nodeRunRegistry.entries)
-      .filter((run) => plan.nodes.find((item) => item.node_id === run.node_id)?.node_type !== "validation")
-      .map((run) => run.agent_instance_id));
-    if (nonValidationAgentIds.has(agentInstanceId)) throw new Error("validator agent instance must be distinct from every non-validation agent in the execution run");
-    const otherValidatorNodeIds = new Set(list(nodeRunRegistry.entries)
-      .filter((run) => run.agent_instance_id === agentInstanceId && plan.nodes.find((item) => item.node_id === run.node_id)?.node_type === "validation")
-      .map((run) => run.node_id)
-      .filter((priorNodeId) => priorNodeId !== nodeId));
-    if (otherValidatorNodeIds.size) throw new Error("validator agent instance must be distinct across validation nodes; reuse is allowed only for retries of the same validation node");
     const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
     const producerAgentIds = new Set(acceptedArtifactBindings(task, artifactRegistry).map((binding) => list(artifactRegistry.artifacts).find((artifact) =>
       artifact.status === "accepted"
@@ -719,12 +810,19 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
     launchReceipt,
     approval,
   }) : null;
-  const active = new Set(list(nodeRunRegistry.entries).filter((run) => run.status === "active").map((run) => run.agent_instance_id));
+  const agentHandoff = node.node_type === "validation" ? null : createAgentHandoff(compiled, nodeId, artifactRegistry, {
+    agentInstanceId, coordinatorAgentInstanceId: coordinator, launchReceipt, approval,
+  });
+  const activeRuns = list(nodeRunRegistry.entries).filter((run) => run.status === "active");
+  const active = new Set(activeRuns.map((run) => run.agent_instance_id));
   active.add(coordinator);
   active.add(agentInstanceId);
   if (active.size > plan.capacity.effective_capacity) throw new Error("activation would exceed effective agent capacity");
+  const agentType = list(compiled.bundle.agentTypes?.agent_types).find((item) => item.agent_type_id === node.agent_type_id);
+  const activeOfType = new Set(activeRuns.filter((run) => run.agent_type_id === node.agent_type_id).map((run) => run.agent_instance_id));
+  activeOfType.add(agentInstanceId);
+  if (activeOfType.size > agentType.max_instances) throw new Error(`activation would exceed Agent Type ${node.agent_type_id} max_instances ${agentType.max_instances}`);
   assertNodeTransition("ready", "active");
-  const attempt = state.nodes[nodeId].attempt + 1;
   state.nodes[nodeId] = { status: "active", attempt };
   state.plan_status = "running";
   const entry = {
@@ -734,17 +832,19 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
     agent_instance_id: agentInstanceId,
     agent_type_id: node.agent_type_id,
     status: "active",
-    input_artifacts: [], output_artifacts: [], self_checks: [],
+    launch_context: structuredClone((agentHandoff ?? validatorHandoff).launch_context),
+    input_artifacts: (agentHandoff?.artifact_bindings ?? validatorHandoff.artifact_bindings).map((binding) => ({ ...binding })), output_artifacts: [], self_checks: [],
   };
+  if (agentHandoff) entry.agent_handoff = agentHandoff;
   if (node.node_type === "validation") {
     entry.validator_handoff = validatorHandoff;
-    entry.input_artifacts = entry.validator_handoff.artifact_bindings.map((binding) => ({ ...binding }));
+    if (stableStringify(entry.input_artifacts) !== stableStringify(entry.validator_handoff.artifact_bindings)) throw new Error("Validator task and factual handoffs disagree on exact upstream Artifact identities");
   }
   nodeRunRegistry.entries.push(entry);
   return entry;
 }
 
-export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunRegistry) {
+export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunRegistry, approval = compiled.bundle.approval) {
   const errors = [];
   const contractMap = new Map(compiled.bundle.artifactCatalog.artifacts.map((item) => [item.artifact_contract_id, item]));
   const contracts = new Set(contractMap.keys());
@@ -765,11 +865,11 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
   }
   const attemptKeys = new Set();
   const coordinatorAgentId = nodeRunRegistry?.coordinator_agent_instance_id;
-  const nonValidationAgentIds = new Set(list(nodeRunRegistry?.entries)
-    .filter((run) => nodeMap.get(run.node_id)?.node_type !== "validation")
-    .map((run) => run.agent_instance_id));
+  const runsByAgent = new Map();
   const validationNodesByAgent = new Map();
   for (const run of list(nodeRunRegistry?.entries)) {
+    if (!runsByAgent.has(run.agent_instance_id)) runsByAgent.set(run.agent_instance_id, []);
+    runsByAgent.get(run.agent_instance_id).push(run);
     if (nodeMap.get(run.node_id)?.node_type !== "validation") continue;
     if (!validationNodesByAgent.has(run.agent_instance_id)) validationNodesByAgent.set(run.agent_instance_id, new Set());
     validationNodesByAgent.get(run.agent_instance_id).add(run.node_id);
@@ -781,9 +881,19 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     const attemptKey = `${run.node_id}@${run.attempt}`;
     if (attemptKeys.has(attemptKey)) err(errors, "duplicate_attempt", `nodeRunRegistry.entries[${index}]`, `duplicate ${attemptKey}`);
     attemptKeys.add(attemptKey);
+    const at = `nodeRunRegistry.entries[${index}]`;
+    if (run.agent_instance_id === coordinatorAgentId) err(errors, "agent_instance_isolation", `${at}.agent_instance_id`, "every Node Agent instance must be distinct from the Coordinator");
+    const identityRuns = runsByAgent.get(run.agent_instance_id) ?? [];
+    if (new Set(identityRuns.map((item) => item.node_id)).size > 1) err(errors, "agent_instance_isolation", `${at}.agent_instance_id`, "every different Node must use a distinct Agent instance across full execution-run history");
+    const sameNodeRuns = identityRuns.filter((item) => item.node_id === run.node_id).sort((a, b) => a.attempt - b.attempt);
+    const prior = sameNodeRuns.findLast((item) => item.attempt < run.attempt);
+    if (prior) {
+      const exception = list(approval?.approved_agent_instance_reuse_exceptions).find((item) => item.node_id === run.node_id && item.from_attempt === prior.attempt && item.to_attempt === run.attempt && item.agent_instance_id === run.agent_instance_id && isNonEmpty(item.reason));
+      if (!exception) err(errors, "agent_instance_reuse", `${at}.agent_instance_id`, "retry reuse requires an exact approval-bound exception; fresh Agent instance is the default");
+    }
+    if (node?.node_type !== "validation") validateAgentHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors);
     if (node?.node_type === "validation") {
-      const at = `nodeRunRegistry.entries[${index}]`;
-      if (run.agent_instance_id === coordinatorAgentId || nonValidationAgentIds.has(run.agent_instance_id)) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator must be distinct from the coordinator and every non-validation agent in the execution run");
+      if (run.agent_instance_id === coordinatorAgentId) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator must be distinct from the coordinator and every non-validation agent in the execution run");
       if (validationNodesByAgent.get(run.agent_instance_id)?.size > 1) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator agent instance may serve retries of one validation node only, never distinct validation nodes");
       validateValidatorHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors);
       if (["submitted", "accepted", "integrated"].includes(run.status)) validateValidationObservations(compiled, node, run, at, errors);
@@ -807,7 +917,31 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
   activeAgents.add(nodeRunRegistry?.coordinator_agent_instance_id ?? "__coordinator__");
   const capacity = compiled.bundle.graphPlan.capacity.effective_capacity;
   if (activeAgents.size > capacity) err(errors, "capacity", "nodeRunRegistry.entries", "active agents including coordinator exceed effective capacity");
+  for (const agentType of list(compiled.bundle.agentTypes?.agent_types)) {
+    const activeOfType = new Set(list(nodeRunRegistry?.entries).filter((run) => run.status === "active" && run.agent_type_id === agentType.agent_type_id).map((run) => run.agent_instance_id));
+    if (activeOfType.size > agentType.max_instances) err(errors, "agent_type_capacity", "nodeRunRegistry.entries", `active Agent Type ${agentType.agent_type_id} instances exceed max_instances ${agentType.max_instances}`);
+  }
   return { valid: errors.length === 0, errors };
+}
+
+function validateAgentHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors) {
+  const handoff = run.agent_handoff;
+  if (!isObject(handoff)) return err(errors, "agent_handoff", `${at}.agent_handoff`, "every Node run requires a deterministic task-local handoff and actual host launch receipt");
+  if (!SHA256_PATTERN.test(handoff.handoff_digest) || handoff.handoff_digest !== computeAgentHandoffDigest(handoff)) err(errors, "agent_handoff_digest", `${at}.agent_handoff.handoff_digest`, "must match canonical handoff content");
+  let expected;
+  try {
+    expected = deriveAgentHandoff(compiled, node.node_id, artifactRegistry, {
+      agentInstanceId: run.agent_instance_id,
+      coordinatorAgentInstanceId: coordinatorAgentId,
+      launchReceipt: handoff.launch_context?.launch_receipt,
+    });
+  } catch (error) {
+    err(errors, "agent_context", `${at}.agent_handoff`, error.message);
+    return;
+  }
+  if (stableStringify(handoff) !== stableStringify(expected)) err(errors, "agent_handoff", `${at}.agent_handoff`, "must equal the deterministic handoff derived only from its Task Contract, authoritative inputs, exact upstream Artifacts, scope, gates, and approved effects");
+  if (stableStringify(run.launch_context) !== stableStringify(handoff.launch_context)) err(errors, "agent_context", `${at}.launch_context`, "must match the digest-bound handoff launch context");
+  if (stableStringify(run.input_artifacts) !== stableStringify(handoff.artifact_bindings)) err(errors, "artifact_binding", `${at}.input_artifacts`, "must exactly match accepted upstream Artifact identities");
 }
 
 function validateValidatorHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors) {
@@ -830,6 +964,7 @@ function validateValidatorHandoff(compiled, node, run, artifactRegistry, coordin
     return;
   }
   if (stableStringify(handoff) !== stableStringify(expected)) err(errors, "validator_handoff", `${at}.validator_handoff`, "must equal the deterministic factual handoff derived from approved contracts and exact accepted artifacts");
+  if (stableStringify(run.launch_context) !== stableStringify(handoff.launch_context)) err(errors, "validator_context", `${at}.launch_context`, "must match the digest-bound factual Validator launch context");
   if (stableStringify(run.input_artifacts) !== stableStringify(handoff.artifact_bindings)) err(errors, "artifact_binding", `${at}.input_artifacts`, "must exactly match the handoff artifact ids, versions, and digests");
 }
 
