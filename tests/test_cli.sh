@@ -34,6 +34,7 @@ fi
 [ -f "$support_dir/assets/schemas/artifact-registry.schema.json" ]
 [ -f "$support_dir/assets/schemas/approval.schema.json" ]
 [ -f "$support_dir/assets/schemas/node-run-registry.schema.json" ]
+[ -f "$support_dir/assets/schemas/validator-handoff.schema.json" ]
 [ -f "$support_dir/assets/dashboard/index.html" ]
 [ -f "$support_dir/assets/dashboard/styles.css" ]
 [ -f "$support_dir/assets/dashboard/app.js" ]

@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import {
   compileBundle,
+  createValidatorHandoff,
   loadBundle,
   validateRuntimeRegistries,
 } from "./graph-core.mjs";
@@ -13,6 +14,7 @@ function usage() {
   node graphctl.mjs validate <plan-directory> [--require-approval] [--json]
   node graphctl.mjs summary <plan-directory> [--json]
   node graphctl.mjs hash <plan-directory>
+  node graphctl.mjs validator-handoff <plan-directory> --node <id> --artifact-registry <file> --validator-agent <id> --coordinator-agent <id>
   node graphctl.mjs check-state <plan-directory> --artifact-registry <file> --node-run-registry <file> [--json]
 
 The tool is read-only. It never starts workers or changes plan state.`;
@@ -52,7 +54,7 @@ async function main() {
   }
   const directory = path.resolve(directoryValue);
   const bundle = await loadBundle(directory);
-  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") });
+  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || command === "validator-handoff" });
   const json = flags.has("--json");
 
   if (command === "validate") {
@@ -65,6 +67,15 @@ async function main() {
   }
   if (command === "hash") {
     print(compiled.hash, false);
+    return 0;
+  }
+  if (command === "validator-handoff") {
+    const artifactFile = flags.get("--artifact-registry");
+    const nodeId = flags.get("--node");
+    const validatorAgentInstanceId = flags.get("--validator-agent");
+    const coordinatorAgentInstanceId = flags.get("--coordinator-agent");
+    if (!artifactFile || !nodeId || !validatorAgentInstanceId || !coordinatorAgentInstanceId) throw new Error("validator-handoff requires node, artifact registry, validator agent, and coordinator agent");
+    print(createValidatorHandoff(compiled, nodeId, await readJson(path.resolve(artifactFile)), { validatorAgentInstanceId, coordinatorAgentInstanceId, approval: bundle.approval }), true);
     return 0;
   }
   if (command === "check-state") {

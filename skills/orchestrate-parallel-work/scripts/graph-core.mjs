@@ -40,6 +40,18 @@ const err = (errors, code, at, message) => errors.push({ code, path: at, message
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const isNonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 const list = (value) => Array.isArray(value) ? value : [];
+const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+const BIASED_VALIDATOR_TEXT = [
+  /\b(?:i|we)\s+(?:implemented|fixed|changed|verified|tested|believe|think|recommend)\b/i,
+  /\b(?:my|our)\s+(?:implementation|changes|patch|conclusion|assessment)\b/i,
+  /\b(?:the\s+)?(?:implementation|patch|solution)\s+(?:is|looks|appears)\s+(?:correct|complete|good|ready)\b/i,
+  /\btests?\s+(?:all\s+)?(?:pass|passed|are green)\b/i,
+  /\b(?:you should|please)\s+(?:conclude|accept|approve|fix|repair)\b/i,
+  /\b(?:expected conclusion|implementer summary|coordinator summary|suspected defect|known (?:issue|bug|failure))\b/i,
+  /(?:<|\[|\{)?parent[_ -]?history(?:>|\]|\}|\s*:)/i,
+  /(?:<|\[|\{)?conversation[_ -]?(?:history|context)(?:>|\]|\}|\s*:)/i,
+];
 
 export function stableStringify(value) {
   if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
@@ -66,6 +78,23 @@ function contractProjection(bundle) {
 
 export function computePlanHash(bundle) {
   return `sha256:${createHash("sha256").update(stableStringify(contractProjection(bundle))).digest("hex")}`;
+}
+
+function validatorHandoffProjection(handoff) {
+  const projection = structuredClone(handoff ?? {});
+  delete projection.handoff_digest;
+  return projection;
+}
+
+export function computeValidatorHandoffDigest(handoff) {
+  return `sha256:${createHash("sha256").update(stableStringify(validatorHandoffProjection(handoff))).digest("hex")}`;
+}
+
+function biasedValidatorText(value) {
+  if (typeof value === "string") return BIASED_VALIDATOR_TEXT.some((pattern) => pattern.test(value));
+  if (Array.isArray(value)) return value.some(biasedValidatorText);
+  if (isObject(value)) return Object.values(value).some(biasedValidatorText);
+  return false;
 }
 
 export function effectiveCapacity(capacity) {
@@ -424,6 +453,7 @@ function validateValidatorBrief(task, at, errors) {
   if (!isObject(brief)) return err(errors, "validator_brief", `${at}.validation_brief`, "validator tasks require a fact-only validation brief");
   const allowed = new Set(["validation_id", "validation_focus", "feature_points", "modules", "authoritative_input_refs", "artifact_refs", "verification_steps", "boundary_checks"]);
   for (const key of Object.keys(brief)) if (!allowed.has(key)) err(errors, "validator_bias", `${at}.validation_brief.${key}`, "field is not permitted in a fact-only validator brief");
+  if (biasedValidatorText(brief)) err(errors, "validator_bias", `${at}.validation_brief`, "contains narrative, inherited-context, self-assessment, repair, or conclusion steering text");
   if (!isNonEmpty(brief.validation_id)) err(errors, "required", `${at}.validation_brief.validation_id`, "is required");
   if (!["conformance", "boundary", "combined"].includes(brief.validation_focus)) err(errors, "required", `${at}.validation_brief.validation_focus`, "must be conformance, boundary, or combined");
   for (const [index, feature] of list(brief.feature_points).entries()) {
@@ -445,6 +475,68 @@ function validateValidatorBrief(task, at, errors) {
     if (!Number.isInteger(check?.minimum_cases) || check.minimum_cases < list(check?.partitions).length) err(errors, "boundary_coverage", `${checkAt}.minimum_cases`, "must cover at least every declared partition");
     if (!Array.isArray(check?.verification_steps) || check.verification_steps.length === 0 || check.verification_steps.some((step) => !isNonEmpty(step))) err(errors, "required", `${checkAt}.verification_steps`, "requires at least one reproducible step");
   }
+}
+
+function validatorNodeAndTask(compiled, nodeId) {
+  const node = compiled.bundle.graphPlan.nodes.find((item) => item.node_id === nodeId);
+  if (!node) throw new Error(`unknown node: ${nodeId}`);
+  if (node.node_type !== "validation") throw new Error(`${nodeId} is not a validation node`);
+  const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
+  if (!task?.validation_brief) throw new Error(`${nodeId} has no validation brief`);
+  return { node, task };
+}
+
+function acceptedArtifactBindings(task, artifactRegistry) {
+  return list(task.validation_brief.artifact_refs).slice().sort().map((artifactContractId) => {
+    const matches = list(artifactRegistry?.artifacts).filter((artifact) => artifact.artifact_contract_id === artifactContractId && artifact.status === "accepted");
+    if (matches.length !== 1) throw new Error(`validator handoff requires exactly one accepted artifact for ${artifactContractId}`);
+    const artifact = matches[0];
+    if (!isNonEmpty(artifact.artifact_id) || !Number.isInteger(artifact.artifact_version) || artifact.artifact_version < 1 || !SHA256_PATTERN.test(artifact.digest)) {
+      throw new Error(`accepted artifact ${artifactContractId} lacks an exact id, version, or sha256 digest`);
+    }
+    return {
+      artifact_contract_id: artifactContractId,
+      artifact_id: artifact.artifact_id,
+      artifact_version: artifact.artifact_version,
+      digest: artifact.digest,
+    };
+  });
+}
+
+function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
+  validatorAgentInstanceId,
+  coordinatorAgentInstanceId,
+} = {}) {
+  const { task } = validatorNodeAndTask(compiled, nodeId);
+  if (!isNonEmpty(validatorAgentInstanceId) || !isNonEmpty(coordinatorAgentInstanceId)) throw new Error("validator and coordinator agent instance ids are required");
+  const brief = task.validation_brief;
+  const handoff = {
+    schema_version: SCHEMA_VERSION,
+    validation_id: brief.validation_id,
+    node_id: nodeId,
+    context_mode: "fresh",
+    validator_agent_instance_id: validatorAgentInstanceId,
+    coordinator_agent_instance_id: coordinatorAgentInstanceId,
+    source_contract: {
+      plan_id: compiled.bundle.graphPlan.plan_id,
+      plan_version: compiled.bundle.graphPlan.plan_version,
+      plan_hash: compiled.hash,
+    },
+    feature_points: structuredClone(brief.feature_points),
+    modules: structuredClone(brief.modules),
+    authoritative_input_refs: structuredClone(brief.authoritative_input_refs),
+    artifact_bindings: acceptedArtifactBindings(task, artifactRegistry),
+    verification_steps: structuredClone(brief.verification_steps),
+    boundary_checks: structuredClone(brief.boundary_checks),
+  };
+  handoff.handoff_digest = computeValidatorHandoffDigest(handoff);
+  return handoff;
+}
+
+export function createValidatorHandoff(compiled, nodeId, artifactRegistry, options = {}) {
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating a validator handoff");
+  return deriveValidatorHandoff(compiled, nodeId, artifactRegistry, options);
 }
 
 export function deriveSummary(bundle, suppliedWaves) {
@@ -524,13 +616,26 @@ export function markReadyNodes(compiled, state, approval, artifactRegistry = { a
   return ready;
 }
 
-export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId) {
+export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId, artifactRegistry = { artifacts: [] }) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
   if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("matching plan approval is required before activation");
   if (state.nodes?.[nodeId]?.status !== "ready") throw new Error(`${nodeId} is not ready`);
   if (!isNonEmpty(agentInstanceId)) throw new Error("agent instance id is required");
   const coordinator = nodeRunRegistry.coordinator_agent_instance_id;
   if (!isNonEmpty(coordinator)) throw new Error("node run registry must identify the coordinator agent");
+  const node = plan.nodes.find((item) => item.node_id === nodeId);
+  if (node.node_type === "validation") {
+    if (agentInstanceId === coordinator) throw new Error("validator agent instance must be distinct from the coordinator");
+    const nonValidationAgentIds = new Set(list(nodeRunRegistry.entries)
+      .filter((run) => plan.nodes.find((item) => item.node_id === run.node_id)?.node_type !== "validation")
+      .map((run) => run.agent_instance_id));
+    if (nonValidationAgentIds.has(agentInstanceId)) throw new Error("validator agent instance must be distinct from every non-validation agent in the execution run");
+  }
+  const validatorHandoff = node.node_type === "validation" ? createValidatorHandoff(compiled, nodeId, artifactRegistry, {
+    validatorAgentInstanceId: agentInstanceId,
+    coordinatorAgentInstanceId: coordinator,
+    approval,
+  }) : null;
   const active = new Set(list(nodeRunRegistry.entries).filter((run) => run.status === "active").map((run) => run.agent_instance_id));
   active.add(coordinator);
   active.add(agentInstanceId);
@@ -539,7 +644,6 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
   const attempt = state.nodes[nodeId].attempt + 1;
   state.nodes[nodeId] = { status: "active", attempt };
   state.plan_status = "running";
-  const node = plan.nodes.find((item) => item.node_id === nodeId);
   const entry = {
     node_run_id: `${state.execution_run_id}-${nodeId}-a${attempt}`,
     node_id: nodeId,
@@ -549,6 +653,10 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
     status: "active",
     input_artifacts: [], output_artifacts: [], self_checks: [],
   };
+  if (node.node_type === "validation") {
+    entry.validator_handoff = validatorHandoff;
+    entry.input_artifacts = entry.validator_handoff.artifact_bindings.map((binding) => ({ ...binding }));
+  }
   nodeRunRegistry.entries.push(entry);
   return entry;
 }
@@ -567,12 +675,16 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     const contract = contractMap.get(artifact.artifact_contract_id);
     if (run && (run.node_id !== artifact?.producer?.node_id || run.attempt !== artifact?.producer?.attempt || run.agent_instance_id !== artifact?.producer?.agent_instance_id)) err(errors, "provenance", `artifactRegistry.artifacts[${index}].producer`, "must match the producing node run");
     if (contract && contract.producer.node_id !== artifact?.producer?.node_id) err(errors, "provenance", `artifactRegistry.artifacts[${index}].producer.node_id`, "must match the artifact contract producer");
-    if (!isNonEmpty(artifact.digest) || !artifact.digest.startsWith("sha256:")) err(errors, "digest", `artifactRegistry.artifacts[${index}].digest`, "sha256 digest required");
+    if (!SHA256_PATTERN.test(artifact.digest)) err(errors, "digest", `artifactRegistry.artifacts[${index}].digest`, "exact lowercase sha256 digest required");
     const key = `${artifact.artifact_contract_id}@${artifact.artifact_version}`;
     if (versions.has(key)) err(errors, "duplicate_version", `artifactRegistry.artifacts[${index}]`, `duplicate ${key}`);
     versions.add(key);
   }
   const attemptKeys = new Set();
+  const coordinatorAgentId = nodeRunRegistry?.coordinator_agent_instance_id;
+  const nonValidationAgentIds = new Set(list(nodeRunRegistry?.entries)
+    .filter((run) => nodeMap.get(run.node_id)?.node_type !== "validation")
+    .map((run) => run.agent_instance_id));
   for (const [index, run] of list(nodeRunRegistry?.entries).entries()) {
     const node = nodeMap.get(run.node_id);
     if (!node) err(errors, "unknown_ref", `nodeRunRegistry.entries[${index}].node_id`, "unknown node");
@@ -580,7 +692,12 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     const attemptKey = `${run.node_id}@${run.attempt}`;
     if (attemptKeys.has(attemptKey)) err(errors, "duplicate_attempt", `nodeRunRegistry.entries[${index}]`, `duplicate ${attemptKey}`);
     attemptKeys.add(attemptKey);
-    if (node?.node_type === "validation" && ["submitted", "accepted", "integrated"].includes(run.status)) validateValidationObservations(compiled, node, run, `nodeRunRegistry.entries[${index}]`, errors);
+    if (node?.node_type === "validation") {
+      const at = `nodeRunRegistry.entries[${index}]`;
+      if (run.agent_instance_id === coordinatorAgentId || nonValidationAgentIds.has(run.agent_instance_id)) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator must be distinct from the coordinator and every non-validation agent in the execution run");
+      validateValidatorHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors);
+      if (["submitted", "accepted", "integrated"].includes(run.status)) validateValidationObservations(compiled, node, run, at, errors);
+    }
   }
   const artifactsByContract = new Map(list(artifactRegistry?.artifacts).map((artifact) => [artifact.artifact_contract_id, artifact]));
   for (const run of list(nodeRunRegistry?.entries)) {
@@ -597,6 +714,28 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
   const capacity = compiled.bundle.graphPlan.capacity.effective_capacity;
   if (activeAgents.size > capacity) err(errors, "capacity", "nodeRunRegistry.entries", "active agents including coordinator exceed effective capacity");
   return { valid: errors.length === 0, errors };
+}
+
+function validateValidatorHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors) {
+  const handoff = run.validator_handoff;
+  if (!isObject(handoff)) return err(errors, "validator_handoff", `${at}.validator_handoff`, "validator runs require a canonical fresh-context handoff");
+  if (handoff.context_mode !== "fresh") err(errors, "validator_context", `${at}.validator_handoff.context_mode`, "must be fresh and contain no parent conversation history");
+  if (biasedValidatorText(handoff)) err(errors, "validator_bias", `${at}.validator_handoff`, "contains narrative, inherited-context, self-assessment, repair, or conclusion steering text");
+  if (!SHA256_PATTERN.test(handoff.handoff_digest) || handoff.handoff_digest !== computeValidatorHandoffDigest(handoff)) {
+    err(errors, "validator_handoff_digest", `${at}.validator_handoff.handoff_digest`, "must match the canonical handoff content digest");
+  }
+  let expected;
+  try {
+    expected = deriveValidatorHandoff(compiled, node.node_id, artifactRegistry, {
+      validatorAgentInstanceId: run.agent_instance_id,
+      coordinatorAgentInstanceId: coordinatorAgentId,
+    });
+  } catch (error) {
+    err(errors, "artifact_binding", `${at}.validator_handoff.artifact_bindings`, error.message);
+    return;
+  }
+  if (stableStringify(handoff) !== stableStringify(expected)) err(errors, "validator_handoff", `${at}.validator_handoff`, "must equal the deterministic factual handoff derived from approved contracts and exact accepted artifacts");
+  if (stableStringify(run.input_artifacts) !== stableStringify(handoff.artifact_bindings)) err(errors, "artifact_binding", `${at}.input_artifacts`, "must exactly match the handoff artifact ids, versions, and digests");
 }
 
 function validateValidationObservations(compiled, node, run, at, errors) {

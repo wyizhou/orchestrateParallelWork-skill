@@ -13,6 +13,8 @@ import {
   assertPlanTransition,
   compileBundle,
   computePlanHash,
+  computeValidatorHandoffDigest,
+  createValidatorHandoff,
   createExecutionState,
   effectiveCapacity,
   invalidateArtifactDescendants,
@@ -145,6 +147,37 @@ function approved(bundle, hash = computePlanHash(bundle)) {
     schema_version: "1.1", plan_id: bundle.graphPlan.plan_id, plan_version: bundle.graphPlan.plan_version,
     plan_hash: hash, status: "approved", approved_by: "user", approved_at: "2026-01-01T00:00:00Z",
     approved_capacity: 3, approved_external_effects: [], approved_validation_exceptions: [],
+  };
+}
+
+const TEST_DIGEST = `sha256:${"a".repeat(64)}`;
+
+function validatorRuntime(compiled, { validatorAgent = "validator-1", coordinatorAgent = "coordinator", artifactStatus = "accepted" } = {}) {
+  const workerRun = {
+    node_run_id: "build-a1", node_id: "build", attempt: 1, agent_instance_id: "worker-1",
+    agent_type_id: "developer", status: "accepted", input_artifacts: [], output_artifacts: ["build-artifact-v1"], self_checks: [],
+  };
+  const artifacts = {
+    schema_version: "1.1", execution_run_id: "plan-test-v1", artifacts: [{
+      artifact_id: "build-artifact-v1", artifact_contract_id: "build-result", artifact_version: 1,
+      status: artifactStatus, producer: { node_id: "build", node_run_id: "build-a1", attempt: 1, agent_instance_id: "worker-1" },
+      digest: TEST_DIGEST, created_at: "2026-01-01T00:00:00Z",
+    }],
+  };
+  const validatorRun = {
+    node_run_id: "validate-a1", node_id: "validate", attempt: 1, agent_instance_id: validatorAgent,
+    agent_type_id: "validator", status: "active", input_artifacts: [], output_artifacts: [], self_checks: [],
+  };
+  if (artifactStatus === "accepted") {
+    validatorRun.validator_handoff = createValidatorHandoff(compiled, "validate", artifacts, {
+      validatorAgentInstanceId: validatorAgent, coordinatorAgentInstanceId: coordinatorAgent, approval: approved(compiled.bundle, compiled.hash),
+    });
+    validatorRun.input_artifacts = structuredClone(validatorRun.validator_handoff.artifact_bindings);
+  }
+  return {
+    artifacts,
+    runs: { schema_version: "1.1", execution_run_id: "plan-test-v1", coordinator_agent_instance_id: coordinatorAgent, entries: [workerRun, validatorRun] },
+    validatorRun,
   };
 }
 
@@ -320,6 +353,103 @@ test("validator brief rejects persuasive or conclusion-bearing fields", () => {
   assert(result.errors.some((item) => item.code === "validator_bias"));
 });
 
+test("validator handoff purity covers every declared content-source partition", () => {
+  const approvedFacts = validBundle();
+  assert.equal(validateBundle(approvedFacts).valid, true);
+
+  const unknownField = validBundle();
+  unknownField.tasks[1].validation_brief.implementer_note = "raw note";
+  assert(validateBundle(unknownField).errors.some((item) => item.code === "validator_bias"));
+
+  const biasedAllowedField = validBundle();
+  biasedAllowedField.tasks[1].validation_brief.verification_steps = ["We verified the patch and recommend approval"];
+  assert(validateBundle(biasedAllowedField).errors.some((item) => item.code === "validator_bias"));
+
+  const parentHistoryMarker = validBundle();
+  parentHistoryMarker.tasks[1].validation_brief.verification_steps = ["parent_history: inherited messages"];
+  assert(validateBundle(parentHistoryMarker).errors.some((item) => item.code === "validator_bias"));
+
+  const implementerSummaryMarker = validBundle();
+  implementerSummaryMarker.tasks[1].validation_brief.verification_steps = ["Implementer summary: tests passed"];
+  assert(validateBundle(implementerSummaryMarker).errors.some((item) => item.code === "validator_bias"));
+});
+
+test("validator agent identity is disjoint across every declared execution-run partition", () => {
+  const compiled = compileBundle(validBundle());
+  const fresh = validatorRuntime(compiled);
+  assert.equal(validateRuntimeRegistries(compiled, fresh.artifacts, fresh.runs).valid, true);
+
+  const coordinatorReuse = validatorRuntime(compiled, { validatorAgent: "coordinator" });
+  assert(validateRuntimeRegistries(compiled, coordinatorReuse.artifacts, coordinatorReuse.runs).errors.some((item) => item.code === "validator_independence"));
+
+  const workerReuse = validatorRuntime(compiled, { validatorAgent: "worker-other" });
+  workerReuse.runs.entries.splice(1, 0, {
+    node_run_id: "build-a2", node_id: "build", attempt: 2, agent_instance_id: "worker-other",
+    agent_type_id: "developer", status: "failed", input_artifacts: [], output_artifacts: [], self_checks: [],
+  });
+  assert(validateRuntimeRegistries(compiled, workerReuse.artifacts, workerReuse.runs).errors.some((item) => item.code === "validator_independence"));
+
+  const producerReuse = validatorRuntime(compiled, { validatorAgent: "worker-1" });
+  assert(validateRuntimeRegistries(compiled, producerReuse.artifacts, producerReuse.runs).errors.some((item) => item.code === "validator_independence"));
+});
+
+test("validator activation constructs its handoff before mutating execution state", () => {
+  const bundle = validBundle();
+  const compiled = compileBundle(bundle);
+  const state = createExecutionState(compiled);
+  state.nodes.build.status = "accepted";
+  const runtime = validatorRuntime(compiled);
+  const registry = { schema_version: "1.1", execution_run_id: state.execution_run_id, coordinator_agent_instance_id: "coordinator", entries: [runtime.runs.entries[0]] };
+  const approval = approved(bundle, compiled.hash);
+  assert.deepEqual(markReadyNodes(compiled, state, approval, runtime.artifacts), ["validate"]);
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts), /distinct/);
+  assert.equal(state.nodes.validate.status, "ready");
+  runtime.artifacts.artifacts[0].status = "stale";
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts), /accepted artifact/);
+  assert.equal(state.nodes.validate.status, "ready");
+  runtime.artifacts.artifacts[0].status = "accepted";
+  const entry = activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts);
+  assert.equal(entry.validator_handoff.context_mode, "fresh");
+  assert.deepEqual(entry.input_artifacts, entry.validator_handoff.artifact_bindings);
+});
+
+test("validator handoff binds every declared exact artifact identity partition", () => {
+  const compiled = compileBundle(validBundle());
+  const exact = validatorRuntime(compiled);
+  assert.equal(validateRuntimeRegistries(compiled, exact.artifacts, exact.runs).valid, true);
+
+  const missingVersion = validatorRuntime(compiled);
+  delete missingVersion.validatorRun.validator_handoff.artifact_bindings[0].artifact_version;
+  missingVersion.validatorRun.validator_handoff.handoff_digest = computeValidatorHandoffDigest(missingVersion.validatorRun.validator_handoff);
+  assert(validateRuntimeRegistries(compiled, missingVersion.artifacts, missingVersion.runs).errors.some((item) => item.code === "validator_handoff"));
+
+  const wrongVersion = validatorRuntime(compiled);
+  wrongVersion.validatorRun.validator_handoff.artifact_bindings[0].artifact_version = 2;
+  wrongVersion.validatorRun.validator_handoff.handoff_digest = computeValidatorHandoffDigest(wrongVersion.validatorRun.validator_handoff);
+  assert(validateRuntimeRegistries(compiled, wrongVersion.artifacts, wrongVersion.runs).errors.some((item) => item.code === "validator_handoff"));
+
+  const wrongDigest = validatorRuntime(compiled);
+  wrongDigest.validatorRun.validator_handoff.artifact_bindings[0].digest = `sha256:${"b".repeat(64)}`;
+  wrongDigest.validatorRun.validator_handoff.handoff_digest = computeValidatorHandoffDigest(wrongDigest.validatorRun.validator_handoff);
+  assert(validateRuntimeRegistries(compiled, wrongDigest.artifacts, wrongDigest.runs).errors.some((item) => item.code === "validator_handoff"));
+
+  const stale = validatorRuntime(compiled, { artifactStatus: "stale" });
+  assert.throws(() => createValidatorHandoff(compiled, "validate", stale.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", approval: approved(compiled.bundle, compiled.hash) }), /exactly one accepted artifact/);
+});
+
+test("canonical validator handoff digest covers every determinism partition", () => {
+  const compiled = compileBundle(validBundle());
+  const runtime = validatorRuntime(compiled);
+  const first = createValidatorHandoff(compiled, "validate", runtime.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", approval: approved(compiled.bundle, compiled.hash) });
+  const repeat = createValidatorHandoff(compiled, "validate", runtime.artifacts, { coordinatorAgentInstanceId: "coordinator", validatorAgentInstanceId: "validator-1", approval: approved(compiled.bundle, compiled.hash) });
+  assert.equal(first.handoff_digest, repeat.handoff_digest);
+  const reordered = Object.fromEntries(Object.entries(first).reverse());
+  assert.equal(computeValidatorHandoffDigest(reordered), first.handoff_digest);
+  const changed = structuredClone(first);
+  changed.verification_steps = ["Run an independently selected changed check"];
+  assert.notEqual(computeValidatorHandoffDigest(changed), first.handoff_digest);
+});
+
 test("validator brief requires reproducible boundary coverage", () => {
   const missing = validBundle();
   delete missing.tasks[1].validation_brief.boundary_checks;
@@ -380,11 +510,10 @@ test("execution profiles enforce lightweight trimming and high-risk assurance", 
 test("accepted validator runs require factual generated cases for every partition", () => {
   const bundle = validBundle();
   const compiled = compileBundle(bundle);
-  const baseRun = {
-    node_run_id: "validate-a1", node_id: "validate", attempt: 1, agent_instance_id: "validator-1",
-    agent_type_id: "validator", status: "accepted", input_artifacts: [], output_artifacts: [], self_checks: [],
-  };
-  let result = validateRuntimeRegistries(compiled, { artifacts: [] }, { coordinator_agent_instance_id: "coordinator", entries: [baseRun] });
+  const runtime = validatorRuntime(compiled);
+  const baseRun = runtime.validatorRun;
+  baseRun.status = "accepted";
+  let result = validateRuntimeRegistries(compiled, runtime.artifacts, runtime.runs);
   assert(result.errors.some((item) => item.code === "validation_evidence"));
 
   baseRun.coverage_gaps = [];
@@ -394,13 +523,13 @@ test("accepted validator runs require factual generated cases for every partitio
       { case_id: "case-invalid", partition: "invalid-neighbor", generated_input_or_fixture_ref: "fixture://invalid", expected_fact: "rejected", observed_fact: "rejected", status: "passed", evidence_ref: "evidence://invalid" },
     ],
   }];
-  result = validateRuntimeRegistries(compiled, { artifacts: [] }, { coordinator_agent_instance_id: "coordinator", entries: [baseRun] });
+  result = validateRuntimeRegistries(compiled, runtime.artifacts, runtime.runs);
   assert.equal(result.valid, true);
   baseRun.coverage_gaps = ["invalid-neighbor behavior could not be observed"];
-  assert(validateRuntimeRegistries(compiled, { artifacts: [] }, { coordinator_agent_instance_id: "coordinator", entries: [baseRun] }).errors.some((item) => item.path.endsWith("coverage_gaps")));
+  assert(validateRuntimeRegistries(compiled, runtime.artifacts, runtime.runs).errors.some((item) => item.path.endsWith("coverage_gaps")));
   baseRun.coverage_gaps = [];
   baseRun.validation_observations[0].cases[1].status = "failed";
-  assert(validateRuntimeRegistries(compiled, { artifacts: [] }, { coordinator_agent_instance_id: "coordinator", entries: [baseRun] }).errors.some((item) => item.message.includes("every generated case")));
+  assert(validateRuntimeRegistries(compiled, runtime.artifacts, runtime.runs).errors.some((item) => item.message.includes("every generated case")));
 });
 
 test("every node requires test and lint gates with evidence", () => {
@@ -506,11 +635,20 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   await writeFile(path.join(directory, "tasks", "build.json"), JSON.stringify(bundle.tasks[0]));
   await writeFile(path.join(directory, "tasks", "validate.json"), JSON.stringify(bundle.tasks[1]));
   await writeFile(path.join(directory, "artifacts", "catalog.json"), JSON.stringify(bundle.artifactCatalog));
+  await writeFile(path.join(directory, "approval.json"), JSON.stringify(approved(bundle)));
   const cli = path.resolve("skills/orchestrate-parallel-work/scripts/graphctl.mjs");
   const output = execFileSync(process.execPath, [cli, "validate", directory, "--json"], { encoding: "utf8" });
   const parsed = JSON.parse(output);
   assert.equal(parsed.valid, true);
   assert.equal(parsed.summary.node_count, 2);
+  const runtime = validatorRuntime(compileBundle(bundle));
+  const artifactFile = path.join(directory, "artifact-registry.json");
+  await writeFile(artifactFile, JSON.stringify(runtime.artifacts));
+  const handoffOutput = execFileSync(process.execPath, [cli, "validator-handoff", directory, "--node", "validate", "--artifact-registry", artifactFile, "--validator-agent", "validator-cli", "--coordinator-agent", "coordinator-cli"], { encoding: "utf8" });
+  const handoff = JSON.parse(handoffOutput);
+  assert.equal(handoff.context_mode, "fresh");
+  assert.equal(handoff.artifact_bindings[0].artifact_id, "build-artifact-v1");
+  assert.equal(handoff.handoff_digest, computeValidatorHandoffDigest(handoff));
 });
 
 test("compile throws a structured ContractError", () => {

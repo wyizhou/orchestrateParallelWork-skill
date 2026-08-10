@@ -28,6 +28,7 @@ SCHEMAS = (
     "graph-plan.schema.json",
     "node-run-registry.schema.json",
     "task-contract.schema.json",
+    "validator-handoff.schema.json",
 )
 
 REQUIRED = (
