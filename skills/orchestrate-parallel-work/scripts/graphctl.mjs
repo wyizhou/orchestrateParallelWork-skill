@@ -4,12 +4,14 @@ import path from "node:path";
 import process from "node:process";
 import {
   compileBundle,
+  applyInterventionAction,
   createAgentHandoff,
   createAgentLaunchEnvelope,
   createValidatorHandoff,
   createValidatorLaunchEnvelope,
   loadBundle,
   resolveBareApproval,
+  recordNodeFailure,
   validateRuntimeRegistries,
 } from "./graph-core.mjs";
 
@@ -24,6 +26,8 @@ function usage() {
   node graphctl.mjs validator-launch-envelope <plan-directory> --node <id> --validator-agent <id>
   node graphctl.mjs validator-handoff <plan-directory> --node <id> --artifact-registry <file> --validator-agent <id> --coordinator-agent <id> --launch-receipt <file>
   node graphctl.mjs check-state <plan-directory> --artifact-registry <file> --node-run-registry <file> [--json]
+  node graphctl.mjs retry-decision <plan-directory> --state <file> --artifact-registry <file> --node-run-registry <file> --node <id> --failure <file>
+  node graphctl.mjs intervention-action <plan-directory> --state <file> --node-run-registry <file> --node <id> --action-record <file>
 
 The tool is read-only. It prepares and verifies evidence; it never calls the host, starts Agents, or changes plan state.`;
 }
@@ -62,7 +66,7 @@ async function main() {
   }
   const directory = path.resolve(directoryValue);
   const bundle = await loadBundle(directory);
-  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || ["agent-launch-envelope", "agent-handoff", "validator-launch-envelope", "validator-handoff"].includes(command) });
+  const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || ["agent-launch-envelope", "agent-handoff", "validator-launch-envelope", "validator-handoff", "retry-decision", "intervention-action"].includes(command) });
   const json = flags.has("--json");
 
   if (command === "validate") {
@@ -129,6 +133,24 @@ async function main() {
       throw error;
     }
     print(json ? result : "runtime registries valid", json);
+    return 0;
+  }
+  if (command === "retry-decision") {
+    const stateFile = flags.get("--state"), artifactFile = flags.get("--artifact-registry"), nodeRunFile = flags.get("--node-run-registry"), nodeId = flags.get("--node"), failureFile = flags.get("--failure");
+    if (!stateFile || !artifactFile || !nodeRunFile || !nodeId || !failureFile) throw new Error("retry-decision requires state, artifact registry, node run registry, node, and failure files");
+    const state = await readJson(path.resolve(stateFile));
+    const runs = await readJson(path.resolve(nodeRunFile));
+    const result = recordNodeFailure(compiled, state, runs, await readJson(path.resolve(artifactFile)), nodeId, await readJson(path.resolve(failureFile)));
+    print({ result, state, node_run_registry: runs }, true);
+    return 0;
+  }
+  if (command === "intervention-action") {
+    const stateFile = flags.get("--state"), nodeRunFile = flags.get("--node-run-registry"), nodeId = flags.get("--node"), actionFile = flags.get("--action-record");
+    if (!stateFile || !nodeRunFile || !nodeId || !actionFile) throw new Error("intervention-action requires state, node run registry, node, and action record files");
+    const state = await readJson(path.resolve(stateFile));
+    const runs = await readJson(path.resolve(nodeRunFile));
+    const record = applyInterventionAction(compiled, state, runs, bundle.approval, nodeId, await readJson(path.resolve(actionFile)));
+    print({ record, state, node_run_registry: runs }, true);
     return 0;
   }
   throw new Error(`unknown command: ${command}`);

@@ -215,11 +215,14 @@ export async function loadSnapshot(runDir) {
   const runsByNode = new Map(nodeRuns.map((item) => [idOf(item, "node_id", "task_id", "id"), item]));
   const normalizedNodes = nodes.map((node) => {
     const runRecord = runsByNode.get(idOf(node, "id", "node_id")) ?? {};
+    const runtimeNode = state.nodes?.[idOf(node, "id", "node_id")] ?? {};
     const checks = new Map(arrayValue(runRecord.self_checks).map((check) => [check.gate, check.status]));
     return {
       ...node,
+      ...runtimeNode,
       id: idOf(node, "id", "node_id"),
-      status: runRecord.status ?? node.status ?? "planned",
+      retry_policy: node.retry_policy ?? { max_attempts: 3, consecutive_equivalent_failure_limit: 2 },
+      status: runtimeNode.status ?? runRecord.status ?? node.status ?? "planned",
       test_status: runRecord.test_status ?? checks.get("test_gate") ?? runRecord.validation?.tests?.status ?? node.test_status,
       lint_status: runRecord.lint_status ?? checks.get("lint_gate") ?? runRecord.validation?.lint?.status ?? node.lint_status,
       validator_status: runRecord.validator_status ?? runRecord.validation?.validator?.status ?? node.validator_status,
@@ -245,7 +248,7 @@ export async function loadSnapshot(runDir) {
   return {
     revision: state.revision ?? run.revision ?? 0,
     updated_at: state.updated_at ?? run.updated_at ?? null,
-    phase: state.phase ?? run.phase ?? "draft",
+    phase: state.plan_status ?? state.phase ?? run.phase ?? "draft",
     run,
     state,
     approval,
@@ -271,6 +274,7 @@ export async function loadSnapshot(runDir) {
     artifacts: artifactPayloads,
     node_runs_raw: nodeRunsRaw,
     node_runs: nodeRuns,
+    intervention_records: arrayValue(nodeRunsRaw?.intervention_records),
     events,
     issues: graphIssues(normalizedNodes, normalizedEdges),
   };

@@ -98,7 +98,10 @@ CASE_IDS = {
     "agent-type-stateless-template",
     "all-node-fresh-launch-receipt",
     "all-node-instance-uniqueness",
-    "retry-fresh-or-approved-reuse",
+    "retry-always-fresh",
+    "bounded-retry-intervention",
+    "failure-classification-redaction",
+    "audited-intervention-resume",
     "agent-type-max-instances",
     "task-local-agent-handoff",
 }

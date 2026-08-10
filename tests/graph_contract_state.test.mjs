@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   ContractError,
+  applyInterventionAction,
   activateNode,
   approvalMatches,
   assertNodeSubmission,
@@ -23,9 +24,12 @@ import {
   createValidatorLaunchEnvelope,
   createExecutionState,
   effectiveCapacity,
+  failureFingerprint,
+  classifyFailure,
   invalidateArtifactDescendants,
   markReadyNodes,
   readyNodeIds,
+  recordNodeFailure,
   resolveBareApproval,
   staleDescendants,
   validateBundle,
@@ -364,6 +368,14 @@ test("canonical hash ignores lifecycle and derived fields but covers contracts",
   assert.notEqual(computePlanHash(bundle), hash);
 });
 
+test("omitted retry policy canonicalizes to the typed approval-bound defaults", () => {
+  const omitted=validBundle(),explicit=validBundle();
+  explicit.graphPlan.nodes.forEach((node)=>{node.retry_policy={max_attempts:3,consecutive_equivalent_failure_limit:2};});
+  assert.equal(computePlanHash(omitted),computePlanHash(explicit));
+  const compiled=compileBundle(omitted);
+  assert.deepEqual(compiled.bundle.graphPlan.nodes[0].retry_policy,{max_attempts:3,consecutive_equivalent_failure_limit:2});
+});
+
 test("exact approval is mandatory before nodes become ready", () => {
   const bundle = validBundle();
   const compiled = compileBundle(bundle);
@@ -508,7 +520,7 @@ test("validator agent identity is disjoint across every declared execution-run p
   assert(validateRuntimeRegistries(compiled, producerReuse.artifacts, producerReuse.runs).errors.some((item) => item.code === "validator_independence" && item.message.includes("also produced")));
 });
 
-test("different Nodes cannot reuse an Agent instance and retry reuse needs an exact approved exception", () => {
+test("different Nodes and later attempts cannot reuse an Agent instance", () => {
   const bundle = parallelBundle();
   const compiled = compileBundle(bundle);
   const approval = { ...approved(bundle, compiled.hash), approved_capacity: 6 };
@@ -549,8 +561,8 @@ test("different Nodes cannot reuse an Agent instance and retry reuse needs an ex
   retry.status = "active";
   runs.entries.push(retry);
   assert(validateRuntimeRegistries(compiled, artifacts, runs).errors.some((item) => item.code === "agent_instance_reuse"));
-  const reuseApproval = { ...approval, approved_agent_instance_reuse_exceptions: [{ node_id: "validate-left", from_attempt: 1, to_attempt: 2, agent_instance_id: "validator-shared", reason: "narrow host recovery" }] };
-  assert.equal(validateRuntimeRegistries(compiled, artifacts, runs, reuseApproval).valid, true);
+  const reuseApproval = { ...approval, approved_agent_instance_reuse_exceptions: [{ node_id: "validate-left", from_attempt: 1, to_attempt: 2, agent_instance_id: "validator-shared", reason: "legacy exception is no longer effective" }] };
+  assert(validateRuntimeRegistries(compiled, artifacts, runs, reuseApproval).errors.some((item) => item.code === "agent_instance_reuse"));
 });
 
 test("validator activation constructs its handoff before mutating execution state", () => {
@@ -886,7 +898,71 @@ test("all Node identities are unique across roles and history; retries are fresh
   retry.status = "failed";
   state.nodes.build.status = "ready";
   const exceptionApproval = { ...approval, approved_agent_instance_reuse_exceptions: [{ node_id: "build", from_attempt: 2, to_attempt: 3, agent_instance_id: "agent-two", reason: "approved narrow diagnostic continuity" }] };
-  assert.doesNotThrow(() => activateNode(compiled, state, exceptionApproval, runs, "build", "agent-two", { artifacts: [] }, codexLaunchReceipt(compiled, "build", "agent-two", exceptionApproval)));
+  assert.throws(() => activateNode(compiled, state, exceptionApproval, runs, "build", "agent-two", { artifacts: [] }, codexLaunchReceipt(compiled, "build", "agent-two", exceptionApproval)), /fresh/);
+});
+
+test("bounded equivalent failures pause descendants and audited continue resumes with a fresh attempt", () => {
+  const bundle = validBundle();
+  bundle.graphPlan.nodes[0].retry_policy = { max_attempts: 3, consecutive_equivalent_failure_limit: 2 };
+  const compiled = compileBundle(bundle), approval = approved(bundle, compiled.hash), state = createExecutionState(compiled);
+  const runs = { schema_version: "1.1", execution_run_id: state.execution_run_id, coordinator_agent_instance_id: "coordinator", entries: [], intervention_records: [] };
+  const artifacts = { schema_version: "1.1", execution_run_id: state.execution_run_id, artifacts: [{ artifact_id: "old-build-v1", artifact_contract_id: "build-result", artifact_version: 1, status: "submitted", producer: { node_id: "build", node_run_id: "historical", attempt: 1, agent_instance_id: "historical-agent" }, digest: TEST_DIGEST }] };
+  markReadyNodes(compiled, state, approval, artifacts, runs);
+  activateNode(compiled, state, approval, runs, "build", "agent-retry-1", artifacts, codexLaunchReceipt(compiled, "build", "agent-retry-1", approval));
+  const first = recordNodeFailure(compiled, state, runs, artifacts, "build", { category: "retryable", code: "timeout", step: "gate", reason: "token=secret service timed out" });
+  assert.equal(first.decision, "automatic-retry");
+  assert.equal(first.next_attempt, 2);
+  assert(!first.reason.includes("secret"));
+  activateNode(compiled, state, approval, runs, "build", "agent-retry-2", artifacts, codexLaunchReceipt(compiled, "build", "agent-retry-2", approval));
+  const stopped = recordNodeFailure(compiled, state, runs, artifacts, "build", { category: "retryable", code: "timeout", step: "gate", reason: "token=different service timed out" });
+  assert.equal(stopped.decision_reason, "equivalent-failure-threshold-reached");
+  assert.equal(state.plan_status, "user_intervention_required");
+  assert.equal(state.nodes.validate.status, "paused");
+  assert.deepEqual(readyNodeIds(compiled, state, approval, artifacts, runs), []);
+  assert.match(stopped.notice.message, /Node build needs user intervention after 2 attempt\(s\)/);
+  assert.deepEqual(stopped.notice.preserved_artifacts, ["old-build-v1"]);
+  const record = applyInterventionAction(compiled, state, runs, approval, "build", { action: "continue", actor: "user", recorded_at: "2026-08-10T00:00:00Z", blocking_condition_changed: "service health restored" });
+  assert.equal(record.next_attempt, 3);
+  assert.equal(state.nodes.build.status, "ready");
+  assert.equal(state.nodes.validate.status, "blocked");
+  assert.throws(() => activateNode(compiled, state, approval, runs, "build", "agent-retry-2", artifacts, codexLaunchReceipt(compiled, "build", "agent-retry-2", approval)), /fresh/);
+  const resumed = activateNode(compiled, state, approval, runs, "build", "agent-retry-3", artifacts, codexLaunchReceipt(compiled, "build", "agent-retry-3", approval));
+  assert.equal(resumed.attempt, 3);
+  assert.equal(resumed.launch_context.launch_receipt.inherited_turn_count, 0);
+});
+
+test("failure partitions, retry policy boundaries, and intervention actions fail closed", () => {
+  assert.equal(classifyFailure({ code: "timeout" }), "retryable");
+  assert.equal(classifyFailure({ code: "permission" }), "non-retryable");
+  assert.equal(classifyFailure({ code: "external_state" }), "user-action-required");
+  assert.equal(classifyFailure({ code: "mystery" }), "user-action-required");
+  assert.equal(classifyFailure({ category: "maybe", code: "timeout" }), "user-action-required");
+  assert.equal(failureFingerprint({ code: "timeout", reason: "password=one failed" }), failureFingerprint({ code: "timeout", reason: "password=two failed" }));
+  const invalid = validBundle(); invalid.graphPlan.nodes[0].retry_policy = { max_attempts: 0, consecutive_equivalent_failure_limit: 1 };
+  assert(validateBundle(invalid).errors.some((item) => item.code === "retry_policy"));
+  const bundle = validBundle(), compiled = compileBundle(bundle), approval = approved(bundle, compiled.hash), state = createExecutionState(compiled);
+  const runs = { coordinator_agent_instance_id: "coordinator", entries: [], intervention_records: [] };
+  markReadyNodes(compiled, state, approval);
+  activateNode(compiled, state, approval, runs, "build", "agent-blocked", { artifacts: [] }, codexLaunchReceipt(compiled, "build", "agent-blocked", approval));
+  const stopped = recordNodeFailure(compiled, state, runs, { artifacts: [] }, "build", { category: "non-retryable", code: "permission", reason: "permission denied" });
+  assert.equal(stopped.decision_reason, "non-retryable");
+  assert.throws(() => applyInterventionAction(compiled, state, runs, approval, "build", { action: "maybe", actor: "user", recorded_at: "2026-08-10T00:00:00Z" }), /exactly one/);
+  assert.throws(() => applyInterventionAction(compiled, state, runs, approval, "build", { action: "continue", actor: "user", recorded_at: "2026-08-10T00:00:00Z", changes_plan: true, blocking_condition_changed: "contract changed" }), /new Plan version/);
+  const corrective = applyInterventionAction(compiled, state, runs, approval, "build", { action: "corrective-input", actor: "user", recorded_at: "2026-08-10T00:01:00Z", corrective_input_ref: "input://credential-refresh" });
+  assert.equal(corrective.action, "corrective-input");
+  assert.equal(state.plan_status, "user_intervention_required");
+});
+
+test("maximum attempt limit intervenes even when the equivalent fingerprint counter resets", () => {
+  const bundle=validBundle(); bundle.graphPlan.nodes[0].retry_policy={max_attempts:2,consecutive_equivalent_failure_limit:2};
+  const compiled=compileBundle(bundle),approval=approved(bundle,compiled.hash),state=createExecutionState(compiled),runs={coordinator_agent_instance_id:"coordinator",entries:[]};
+  markReadyNodes(compiled,state,approval);
+  activateNode(compiled,state,approval,runs,"build","max-agent-1",{artifacts:[]},codexLaunchReceipt(compiled,"build","max-agent-1",approval));
+  assert.equal(recordNodeFailure(compiled,state,runs,{artifacts:[]},"build",{category:"retryable",code:"timeout",reason:"first endpoint"}).decision,"automatic-retry");
+  activateNode(compiled,state,approval,runs,"build","max-agent-2",{artifacts:[]},codexLaunchReceipt(compiled,"build","max-agent-2",approval));
+  const stopped=recordNodeFailure(compiled,state,runs,{artifacts:[]},"build",{category:"retryable",code:"timeout",reason:"different endpoint"});
+  assert.equal(stopped.consecutive_equivalent_failures,1);
+  assert.equal(stopped.decision_reason,"maximum-attempts-exhausted");
 });
 
 test("Agent Type max_instances counts active distinct instances and ignores terminal runs", () => {
@@ -957,6 +1033,17 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   assert.equal(handoff.launch_context.launch_receipt.host_launch_id, "host-cli-1");
   assert.equal(handoff.artifact_bindings[0].artifact_id, "build-artifact-v1");
   assert.equal(handoff.handoff_digest, computeValidatorHandoffDigest(handoff));
+
+  const retryCompiled = compileBundle(bundle), retryApproval = approved(bundle, retryCompiled.hash), retryState = createExecutionState(retryCompiled);
+  const retryRuns = { schema_version: "1.1", execution_run_id: retryState.execution_run_id, coordinator_agent_instance_id: "coordinator-cli", entries: [] };
+  markReadyNodes(retryCompiled, retryState, retryApproval);
+  activateNode(retryCompiled, retryState, retryApproval, retryRuns, "build", "worker-cli", { artifacts: [] }, codexLaunchReceipt(retryCompiled, "build", "worker-cli", retryApproval, "coordinator-cli"));
+  const stateFile=path.join(directory,"state.json"),runsFile=path.join(directory,"node-runs.json"),emptyArtifactsFile=path.join(directory,"empty-artifacts.json"),failureFile=path.join(directory,"failure.json");
+  await writeFile(stateFile,JSON.stringify(retryState)); await writeFile(runsFile,JSON.stringify(retryRuns)); await writeFile(emptyArtifactsFile,JSON.stringify({artifacts:[]})); await writeFile(failureFile,JSON.stringify({category:"non-retryable",code:"permission",reason:"permission denied"}));
+  const decision=JSON.parse(execFileSync(process.execPath,[cli,"retry-decision",directory,"--state",stateFile,"--artifact-registry",emptyArtifactsFile,"--node-run-registry",runsFile,"--node","build","--failure",failureFile],{encoding:"utf8"}));
+  assert.equal(decision.result.decision,"user-intervention");
+  assert.equal(decision.state.plan_status,"user_intervention_required");
+  assert.match(decision.result.notice.message,/Actions: continue, revise, cancel, corrective-input/);
 
   bundle.graphPlan.plan_hash = computePlanHash(bundle);
   const pendingApproval = { ...approved(bundle, bundle.graphPlan.plan_hash), status: "awaiting_user_approval" };

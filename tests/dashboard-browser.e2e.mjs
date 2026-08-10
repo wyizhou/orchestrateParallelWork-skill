@@ -21,7 +21,7 @@ async function fixture() {
     ["plan","work","coordinator","accepted"], ["research","work","researcher","accepted"],
     ["api","work","developer","running"], ["ui","work","developer","running"],
     ["integrate","integration","integrator","blocked"], ["validate","validation","validator","planned"],
-  ].map(([node_id,node_type,agent_type_id,status]) => ({ node_id,node_type,agent_type_id,task_ref:node_id,input_ports:[],output_ports:[`${node_id}-out`],status }));
+  ].map(([node_id,node_type,agent_type_id,status]) => ({ node_id,node_type,agent_type_id,task_ref:node_id,input_ports:[],output_ports:[`${node_id}-out`],status,...(node_id==="api"?{retry_policy:{max_attempts:3,consecutive_equivalent_failure_limit:2}}:{}) }));
   const edges = [
     ["e1","plan","research","control",null], ["e2","research","api","data","research-report"], ["e3","research","ui","data","research-report"],
     ["e4","api","integrate","data","api-bundle"], ["e5","ui","integrate","data","ui-bundle"], ["e6","integrate","validate","control",null],
@@ -39,17 +39,17 @@ async function fixture() {
   const launchContext = (node_id,node_type,agent_type_id,agent_instance_id,host_launch_id,digestCharacter) => ({launch_envelope:{schema_version:"1.1",runtime:"codex",node_id,node_type,agent_type_id,agent_instance_id,context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,source_contract:{plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`,task_id:node_id},envelope_digest:`sha256:${digestCharacter.repeat(64)}`},launch_receipt:{schema_version:"1.1",runtime:"codex",node_id,agent_instance_id,context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,host_launch_id,host_receipt_ref:`host-receipt://${node_id}/1`,receipt_source:"codex-host-launch-result",recorded_by_coordinator_agent_instance_id:"agent-coordinator-1",launch_envelope_digest:`sha256:${digestCharacter.repeat(64)}`,receipt_digest:`sha256:${"f".repeat(64)}`}});
   const apiLaunch = launchContext("api","work","developer","agent-developer-1","host-api-launch-1","e");
   const validatorLaunch = launchContext("validate","validation","validator","agent-validator-1","host-validator-launch-1","e");
-  await json("node-runs.json", { coordinator_agent_instance_id:"agent-coordinator-1",entries:[
+  await json("node-runs.json", { coordinator_agent_instance_id:"agent-coordinator-1",intervention_records:[{record_id:"browser-plan-v1-api-intervention-1",node_id:"api",action:"corrective-input",actor:"user",recorded_at:"2026-08-05T09:05:30Z",plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`,corrective_input_ref:"input://service-health"}],entries:[
     {node_run_id:"run-plan-a1",node_id:"plan",attempt:1,agent_instance_id:"agent-coordinator-1",agent_type_id:"coordinator",status:"accepted",input_artifacts:[],output_artifacts:[],self_checks:passed},
     {node_run_id:"run-research-a1",node_id:"research",attempt:1,agent_instance_id:"agent-research-1",agent_type_id:"researcher",status:"accepted",input_artifacts:[],output_artifacts:["research-report-v1"],self_checks:passed},
-    {node_run_id:"run-api-a2",node_id:"api",attempt:2,agent_instance_id:"agent-developer-1",agent_type_id:"developer",status:"active",launch_context:apiLaunch,input_artifacts:[{artifact_id:"research-report-v1",artifact_version:1}],output_artifacts:[],self_checks:[passed[0]],agent_handoff:{handoff_digest:`sha256:${"c".repeat(64)}`,artifact_bindings:[{artifact_id:"research-report-v1",artifact_version:1}],launch_context:apiLaunch}},
+    {node_run_id:"run-api-a2",node_id:"api",attempt:2,agent_instance_id:"agent-developer-1",agent_type_id:"developer",status:"failed",failure:{category:"retryable",reason:"service timeout",fingerprint:`sha256:${"9".repeat(64)}`,consecutive_equivalent_failures:2,decision:"user-intervention",decision_reason:"equivalent-failure-threshold-reached"},launch_context:apiLaunch,input_artifacts:[{artifact_id:"research-report-v1",artifact_version:1}],output_artifacts:[],self_checks:[passed[0]],agent_handoff:{handoff_digest:`sha256:${"c".repeat(64)}`,artifact_bindings:[{artifact_id:"research-report-v1",artifact_version:1}],launch_context:apiLaunch}},
     {node_run_id:"run-ui-a1",node_id:"ui",attempt:1,agent_instance_id:"agent-developer-2",agent_type_id:"developer",status:"active",input_artifacts:[{artifact_id:"research-report-v1",artifact_version:1}],output_artifacts:[],self_checks:[passed[1]]},
     {node_run_id:"run-integrate-a0",node_id:"integrate",attempt:0,agent_instance_id:"agent-integrator-1",agent_type_id:"integrator",status:"blocked",input_artifacts:[],output_artifacts:[],self_checks:[]},
     {node_run_id:"run-validate-a1",node_id:"validate",attempt:1,agent_instance_id:"agent-validator-1",agent_type_id:"validator",status:"ready",launch_context:validatorLaunch,input_artifacts:[{artifact_contract_id:"final-bundle",artifact_id:"final-bundle-v7",artifact_version:7,digest:`sha256:${"c".repeat(64)}`}],output_artifacts:[],self_checks:[],validator_status:"pending",coverage_gaps:["resource-limit partition pending"],validator_handoff:{schema_version:"1.1",validation_id:"validate-browser",node_id:"validate",context_mode:"fresh",validator_agent_instance_id:"agent-validator-1",coordinator_agent_instance_id:"agent-coordinator-1",source_contract:{plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`},launch_context:validatorLaunch,feature_points:[],modules:[],authoritative_input_refs:[],artifact_bindings:[{artifact_contract_id:"final-bundle",artifact_id:"final-bundle-v7",artifact_version:7,digest:`sha256:${"c".repeat(64)}`}],verification_steps:["Run suite"],boundary_checks:[],handoff_digest:`sha256:${"d".repeat(64)}`}},
   ] });
   await json("approval.json", { status:"approved",plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`,approved_capacity:6,approved_external_effects:[],approved_validation_exceptions:[] });
   await json("run.json", { execution_run_id:"browser-run",platform_capacity:8,permission_capacity:6 });
-  await json("state.json", { revision:1,phase:"running",updated_at:"2026-08-05T09:05:00Z",platform_capacity:8,permission_capacity:6 });
+  await json("state.json", { revision:1,plan_status:"user_intervention_required",updated_at:"2026-08-05T09:05:00Z",platform_capacity:8,permission_capacity:6,nodes:{api:{status:"user_intervention_required",attempt:2},integrate:{status:"paused",attempt:0,paused_by:"api",status_before_pause:"blocked"}},intervention:{node_id:"api",reason:"equivalent-failure-threshold-reached",attempts:2,paused_descendants:["integrate","validate"]} });
   await writeFile(path.join(runDir,"events.ndjson"),[
     {event_id:"evt-1",timestamp:"2026-08-05T09:00:00Z",revision:1,type:"approval",plan_id:"browser-plan",message:"Plan approved."},
     {event_id:"evt-2",timestamp:"2026-08-05T09:02:00Z",revision:1,type:"artifact",artifact_id:"research-report-v1",message:"Research report accepted."},
@@ -130,6 +130,10 @@ try {
 
   await page.locator('.node[data-node-id="api"]').click();
   await page.locator("#inspector-title").filter({hasText:"Build snapshot API"}).waitFor();
+  assert.match(await page.locator("#inspector-body").textContent(),/最大尝试3/);
+  assert.match(await page.locator("#inspector-body").textContent(),/等价失败阈值2/);
+  assert.match(await page.locator("#inspector-body").textContent(),/equivalent-failure-threshold-reached/);
+  assert.match(await page.locator("#inspector-body").textContent(),/corrective-input/);
   await page.locator("#clear-selection").click();
   await page.locator('.node[data-node-id="validate"]').click();
   await page.locator("#inspector-body").filter({hasText:"BOUNDARY-1"}).waitFor();

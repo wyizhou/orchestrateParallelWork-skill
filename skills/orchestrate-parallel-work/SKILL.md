@@ -40,7 +40,7 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 7. 在为 Coordinator 保留一个容量位后，按依赖、写入/外部影响冲突、Agent Type `max_instances` 和 Node ID 字典序计算容量感知的串行、并行或串并行波次。展示波次必须与可实际启动的波次一致。
 8. 从本 Skill 目录解析脚本路径，使用 `node <skill-dir>/scripts/graphctl.mjs validate <plan-directory>` 编译并验证完整契约目录。Schema、references 和 `graphctl` 输出是规划接口；除非工具自身失败，不要读取 `graph-core.mjs` 或 Dashboard 实现来推断合同。不要执行未通过编译的 Graph。
 
-V1 只允许 DAG。用新 attempt 表示重试，用新计划版本表示结构、范围或契约变化；不要用任意循环隐藏终止条件。
+V1 只允许 DAG。每个 Node 的 `retry_policy` 进入计划 hash；省略时规范化为 `max_attempts: 3`、`consecutive_equivalent_failure_limit: 2`。用新 attempt 表示重试，用新计划版本表示结构、范围或契约变化；不要用任意循环隐藏终止条件。
 
 ## 3. Materialize and show the control plane
 
@@ -84,7 +84,7 @@ effective_capacity = min(15, runtime_capacity, permission_capacity)
 
 启动前由 Coordinator 为该 Node 建立 digest 绑定的 launch envelope，调用真实宿主 Agent 工具后记录 host launch receipt，并把两者保存为 Node Run 的启动证据。仓库脚本可以生成、规范化或校验证据，但不能调用、模拟或冒充宿主启动。只向 Agent 传递任务本地的事实 handoff：完整 Task Contract、权威输入、精确绑定的已接受上游 Artifact、允许和禁止范围、测试/lint 门及已批准外部影响；不得依靠隐藏会话历史补足任务。Validator 仍适用第7节更窄的事实白名单。
 
-重试默认创建新的 Agent Instance 和新的启动证据。只有批准内容明确声明了特定 Node 的复用例外、理由和边界时，才可在该 Node 的后续 attempt 复用；新增或扩大例外会改变计划 hash 并要求重新批准。例外绝不允许跨 Node 复用，也不允许继承对话历史。代码工作使用独立分支/worktree；非代码工作隔离文件、章节、查询、证据或外部影响。
+每次重试（含用户恢复后的 attempt）必须创建新的 Agent Instance、宿主适配器定义的全新零历史上下文和新的启动证据；不允许身份复用。代码工作使用独立分支/worktree；非代码工作隔离文件、章节、查询、证据或外部影响。
 
 要求每个 Node 返回实际产物及原始证据。测试或 lint 未运行、失败或缺少证据时，Node 不得进入 `submitted`、不得注册 accepted Artifact、不得释放下游。只接受计划中已批准的等价检查；执行者不能临时豁免。
 
@@ -95,6 +95,10 @@ blocked → ready → active → submitted → accepted → integrated
 ```
 
 并使用 `failed`、`stale`、`skipped`、`cancelled` 表示旁路状态。上游 Artifact 版本或 digest 改变时，把所有传递依赖者标记为 `stale`，隔离活动后代并用新 attempt 重验。
+
+失败必须先归类为 `retryable`、`non-retryable` 或 `user-action-required`。运行时用脱敏后的类别、错误代码、步骤和简短原因计算规范 SHA-256 指纹；只有 retryable 且最大 attempt 与连续等价失败阈值均未触达时才自动进入新 attempt。其他情况把 Node 和 Plan 置为 `user_intervention_required`，暂停传递后代，保留所有 Artifact 历史，并输出确定性的简短通知。
+
+用户干预只接受明确的 `continue`、`revise`、`cancel` 或 `corrective-input` 审计记录；含糊输入失败关闭。`continue` 必须记录阻塞条件已变化，只能恢复同一 plan ID/version/hash，随后用全新 Agent 启动新 attempt。范围或合同变化必须 `revise`，生成新 Plan version 并重新批准。Validator 的独立、只读、事实白名单规则保持不变。
 
 ## 6. Register artifacts and integrate
 
@@ -108,7 +112,7 @@ Artifact Catalog 是批准前的计划契约；Artifact Registry 只登记实际
 
 不要向 Validator 提供实现者或 Coordinator 总结、自评、论证、推荐结论、预期结论、已知结果或缺陷导向、修复叙事，或任何继承的会话内容。Validator 默认只读，只输出 expected/observed、命令或步骤、退出码、状态、证据和覆盖缺口；不得修改产物。
 
-调用真实宿主 Agent 工具前，先生成确定性的启动 envelope；仓库脚本只生成和校验审计面，不伪装成宿主调用。宿主返回后，由 Coordinator 把实际 launch ID、宿主 receipt 引用、Coordinator 身份、零继承上下文观测和 envelope digest 写入 receipt，再把两者纳入 `validator_handoff.launch_context`。随后按确定性序列化规则计算覆盖完整启动证据的 `handoff_digest`，并记录 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、启动 receipt 缺失、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作、生产待验证 Artifact 或服务另一验证 Node 时，不得进入 active 或 accepted。Validator 重试也默认使用全新实例；只有同一验证 Node 获得批准绑定的复用例外且仍保持事实白名单和只读时才可复用，绝不跨验证 Node。宿主适配器必须把零历史要求映射为每次 Validator 启动的明确参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
+调用真实宿主 Agent 工具前，先生成确定性的启动 envelope；仓库脚本只生成和校验审计面，不伪装成宿主调用。宿主返回后，由 Coordinator 把实际 launch ID、宿主 receipt 引用、Coordinator 身份、零继承上下文观测和 envelope digest 写入 receipt，再把两者纳入 `validator_handoff.launch_context`。随后按确定性序列化规则计算覆盖完整启动证据的 `handoff_digest`，并记录 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、启动 receipt 缺失、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作、生产待验证 Artifact 或服务另一验证 Node 时，不得进入 active 或 accepted。Validator 重试也必须使用全新实例，保持事实白名单和只读。宿主适配器必须把零历史要求映射为每次 Validator 启动的明确参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
 
 Validator 必须把每个声明检查的实际 `case_id`、分区、生成输入或 fixture 引用、expected/observed、状态和证据写入 Node Run 的 `validation_observations`，并明确 `coverage_gaps`。缺少分区、样例数不足、存在失败样例或仍有覆盖缺口时，Validator Run 不得接受。
 

@@ -40,7 +40,7 @@ Construct one deterministic factual handoff manifest from approved contracts. It
 
 Generate the Validator launch envelope before calling the actual host Agent tool, then record its receipt under the all-role launch policy above. Deterministically serialize the complete manifest, compute its SHA-256 `handoff_digest`, and verify every Artifact binding against the accepted Artifact Registry. Store the manifest as Node Run `validator_handoff`, and copy its exact Artifact bindings into the validation Node's `input_artifacts`. A reused Coordinator, non-validation, producer, or distinct-validation-Node Agent identity; inherited history; a stale or mismatched Artifact; or missing launch/audit evidence blocks activation and acceptance.
 
-Retries create a new Agent Instance and new launch evidence by default for every role. Reuse requires an explicit approval-bound exception scoped to a later attempt of the same Node, with rationale and boundaries; it never permits inherited history or cross-Node reuse. A Validator retry may use such an exception only while remaining fact-only, read-only, and isolated from every other validation Node.
+Retries and user-resumed attempts create a new Agent Instance and new zero-history launch evidence for every role; reuse is rejected. Automatic activation is allowed only for retryable failures below both approved limits. Intervention pauses descendants, preserves immutable Artifact versions, and requires one explicit audited action. A Validator remains fact-only, read-only, fresh, and isolated from every other validation Node.
 
 ## Isolate work safely
 

@@ -49,6 +49,20 @@ test("loadSnapshot reports unknown capacity instead of assuming fifteen", async 
   assert.equal(value.capacity.effective,null);
 });
 
+test("dashboard snapshot exposes retry policy, intervention state, paused descendants, and audit records", async (t) => {
+  const directory = await fixture(); t.after(() => rm(directory,{recursive:true,force:true}));
+  await writeFile(path.join(directory,"state.json"),JSON.stringify({revision:3,plan_status:"user_intervention_required",platform_capacity:8,permission_capacity:6,nodes:{build:{status:"user_intervention_required",attempt:3,retry_decision:{category:"retryable",decision:"user-intervention",decision_reason:"maximum-attempts-exhausted"}},verify:{status:"paused",attempt:0,paused_by:"build",status_before_pause:"blocked"}},intervention:{node_id:"build",paused_descendants:["verify"]}}));
+  const raw = JSON.parse(await (await import("node:fs/promises")).readFile(path.join(directory,"node-runs.json"),"utf8"));
+  raw.intervention_records=[{record_id:"plan-1-build-intervention-1",node_id:"build",action:"corrective-input",actor:"user",recorded_at:"2026-08-10T00:00:00Z",plan_id:"plan-1",plan_version:1,plan_hash:`sha256:${"a".repeat(64)}`,corrective_input_ref:"input://fix"}];
+  await writeFile(path.join(directory,"node-runs.json"),JSON.stringify(raw));
+  const value=await loadSnapshot(directory);
+  assert.equal(value.phase,"user_intervention_required");
+  assert.equal(value.graph.nodes[0].retry_policy.max_attempts,3);
+  assert.equal(value.graph.nodes[0].status,"user_intervention_required");
+  assert.equal(value.graph.nodes[1].status,"paused");
+  assert.equal(value.intervention_records[0].action,"corrective-input");
+});
+
 test("edge status uses deterministic failure and activity precedence", () => {
   const nodes = new Map([["a",{status:"active"}],["b",{status:"running"}]]);
   const artifacts = new Map([["x",{status:"accepted"}]]);

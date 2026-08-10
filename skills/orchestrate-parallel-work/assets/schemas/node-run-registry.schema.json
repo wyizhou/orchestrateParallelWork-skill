@@ -8,6 +8,10 @@
     "schema_version": { "const": "1.1" },
     "execution_run_id": { "type": "string", "minLength": 1 },
     "coordinator_agent_instance_id": { "type": "string", "minLength": 1 },
+    "intervention_records": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/interventionRecord" }
+    },
     "entries": {
       "type": "array",
       "items": {
@@ -19,7 +23,7 @@
           "attempt": { "type": "integer", "minimum": 1 },
           "agent_instance_id": { "type": "string", "minLength": 1 },
           "agent_type_id": { "type": "string", "minLength": 1 },
-          "status": { "enum": ["blocked", "ready", "active", "submitted", "accepted", "integrated", "failed", "stale", "skipped", "cancelled"] },
+          "status": { "enum": ["blocked", "ready", "active", "submitted", "accepted", "integrated", "failed", "user_intervention_required", "stale", "paused", "skipped", "cancelled"] },
           "input_artifacts": {
             "type": "array",
             "items": {
@@ -52,7 +56,7 @@
           },
           "validation_observations": { "type": "array", "items": { "$ref": "#/$defs/validationObservation" } },
           "coverage_gaps": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-          "failure": { "type": "object" }
+          "failure": { "$ref": "#/$defs/failureDecision" }
         },
         "oneOf": [
           { "required": ["agent_handoff"], "not": { "required": ["validator_handoff"] } },
@@ -63,6 +67,41 @@
     }
   },
   "$defs": {
+    "interventionRecord": {
+      "type": "object",
+      "required": ["record_id", "node_id", "action", "actor", "recorded_at", "plan_id", "plan_version", "plan_hash"],
+      "properties": {
+        "record_id": { "type": "string", "minLength": 1 },
+        "node_id": { "type": "string", "minLength": 1 },
+        "action": { "enum": ["continue", "revise", "cancel", "corrective-input"] },
+        "actor": { "type": "string", "minLength": 1 },
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "plan_id": { "type": "string", "minLength": 1 },
+        "plan_version": { "type": "integer", "minimum": 1 },
+        "plan_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "blocking_condition_changed": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "corrective_input_ref": { "type": "string", "minLength": 1 },
+        "resume_from_attempt": { "type": "integer", "minimum": 1 },
+        "next_attempt": { "type": "integer", "minimum": 2 },
+        "requires_new_plan_version": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "failureDecision": {
+      "type": "object",
+      "required": ["category", "reason", "fingerprint", "consecutive_equivalent_failures", "decision", "decision_reason"],
+      "properties": {
+        "category": { "enum": ["retryable", "non-retryable", "user-action-required"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "fingerprint": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "consecutive_equivalent_failures": { "type": "integer", "minimum": 1 },
+        "decision": { "enum": ["automatic-retry", "user-intervention"] },
+        "decision_reason": { "enum": ["retryable-below-limits", "maximum-attempts-exhausted", "equivalent-failure-threshold-reached", "non-retryable", "user-action-required", "unknown-failure"] },
+        "recorded_at": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": false
+    },
     "validationObservation": {
       "type": "object",
       "required": ["boundary_check_id", "dimension_ref", "cases"],

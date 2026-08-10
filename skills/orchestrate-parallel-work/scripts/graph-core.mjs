@@ -4,14 +4,17 @@ import path from "node:path";
 
 export const SCHEMA_VERSION = "1.1";
 export const HARD_AGENT_LIMIT = 15;
+export const DEFAULT_RETRY_POLICY = Object.freeze({ max_attempts: 3, consecutive_equivalent_failure_limit: 2 });
+export const FAILURE_CATEGORIES = Object.freeze(["retryable", "non-retryable", "user-action-required"]);
 
 export const PLAN_TRANSITIONS = Object.freeze({
   draft: ["graph_validated", "cancelled"],
   graph_validated: ["awaiting_user_approval", "cancelled"],
   awaiting_user_approval: ["approved", "rejected", "revision_requested", "cancelled"],
   approved: ["running", "revoked", "cancelled", "superseded"],
-  running: ["validating", "failed", "cancelled", "revoked"],
-  validating: ["completed", "running", "failed", "cancelled"],
+  running: ["validating", "user_intervention_required", "failed", "cancelled", "revoked"],
+  validating: ["completed", "running", "user_intervention_required", "failed", "cancelled"],
+  user_intervention_required: ["running", "revision_requested", "cancelled"],
   completed: [], rejected: [], revision_requested: ["superseded"], revoked: [],
   failed: [], cancelled: [], superseded: [],
 });
@@ -19,11 +22,13 @@ export const PLAN_TRANSITIONS = Object.freeze({
 export const NODE_TRANSITIONS = Object.freeze({
   blocked: ["ready", "skipped", "cancelled", "stale"],
   ready: ["active", "skipped", "cancelled", "stale"],
-  active: ["submitted", "failed", "cancelled", "stale"],
+  active: ["submitted", "failed", "user_intervention_required", "cancelled", "stale"],
   submitted: ["accepted", "failed", "stale"],
   accepted: ["integrated", "stale"],
   integrated: ["stale"],
-  failed: ["ready", "cancelled", "stale"],
+  failed: ["ready", "user_intervention_required", "cancelled", "stale"],
+  user_intervention_required: ["ready", "cancelled", "stale"],
+  paused: ["blocked", "ready", "stale", "cancelled"],
   stale: ["ready", "cancelled"],
   skipped: [], cancelled: [],
 });
@@ -41,6 +46,48 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const isNonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 const list = (value) => Array.isArray(value) ? value : [];
 const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/;
+
+export function normalizeRetryPolicy(policy) {
+  if (policy === undefined) return { ...DEFAULT_RETRY_POLICY };
+  if (!isObject(policy)) throw new TypeError("retry_policy must be an object");
+  const allowed = new Set(["max_attempts", "consecutive_equivalent_failure_limit"]);
+  if (Object.keys(policy).some((key) => !allowed.has(key))) throw new TypeError("retry_policy contains unsupported fields");
+  const normalized = { ...DEFAULT_RETRY_POLICY, ...policy };
+  for (const field of allowed) {
+    if (!Number.isInteger(normalized[field]) || normalized[field] < 1 || normalized[field] > 100) throw new TypeError(`retry_policy.${field} must be an integer from 1 through 100`);
+  }
+  if (normalized.consecutive_equivalent_failure_limit > normalized.max_attempts) throw new TypeError("retry_policy.consecutive_equivalent_failure_limit cannot exceed max_attempts");
+  return normalized;
+}
+
+const SECRET_VALUE = /\b(api[_-]?key|token|secret|password|authorization|cookie)\b\s*[:=]\s*([^\s,;]+)/gi;
+const BEARER_VALUE = /\bbearer\s+[a-z0-9._~+\/-]+=*/gi;
+
+export function redactFailureReason(value) {
+  const source = typeof value === "string" && value.trim() ? value : "Failure requires factual classification";
+  return source.replace(SECRET_VALUE, "$1=[REDACTED]").replace(BEARER_VALUE, "Bearer [REDACTED]").replace(/\s+/g, " ").trim().slice(0, 240);
+}
+
+export function classifyFailure(failure = {}) {
+  if (FAILURE_CATEGORIES.includes(failure.category)) return failure.category;
+  if (Object.hasOwn(failure, "category")) return "user-action-required";
+  const code = String(failure.code ?? failure.type ?? "").toLowerCase();
+  if (/^(timeout|rate[_-]?limit|temporary|transient|connection[_-]?reset|econnreset|eai_again)$/.test(code)) return "retryable";
+  if (/^(permission|forbidden|contract|approval|scope|schema|unauthorized)$/.test(code)) return "non-retryable";
+  if (/^(external[_-]?state|corrective[_-]?input|user[_-]?input|credential[_-]?refresh)$/.test(code)) return "user-action-required";
+  return "user-action-required";
+}
+
+export function failureFingerprint(failure = {}) {
+  const category = classifyFailure(failure);
+  const canonical = {
+    category,
+    code: String(failure.code ?? failure.type ?? "unknown").toLowerCase().trim(),
+    step: String(failure.step ?? "unknown").toLowerCase().trim(),
+    reason: redactFailureReason(failure.reason ?? failure.message ?? failure.error).toLowerCase(),
+  };
+  return `sha256:${createHash("sha256").update(stableStringify(canonical)).digest("hex")}`;
+}
 
 const BIASED_VALIDATOR_TEXT = [
   /\b(?:i|we)\s+(?:implemented|fixed|changed|verified|tested|believe|think|recommend)\b/i,
@@ -63,6 +110,9 @@ export function stableStringify(value) {
 
 function contractProjection(bundle) {
   const plan = structuredClone(bundle.graphPlan ?? {});
+  if (Array.isArray(plan.nodes)) plan.nodes = plan.nodes.map((node) => {
+    try { return { ...node, retry_policy: normalizeRetryPolicy(node.retry_policy) }; } catch { return node; }
+  });
   delete plan.plan_hash;
   delete plan.status;
   delete plan.summary;
@@ -398,6 +448,7 @@ export function validateBundle(bundle, { requireApproval = false } = {}) {
   const referencedTasks = new Set();
   const taskUseCount = new Map();
   for (const [index, node] of nodes.entries()) {
+    try { normalizeRetryPolicy(node.retry_policy); } catch (error) { err(errors, "retry_policy", `graphPlan.nodes[${index}].retry_policy`, error.message); }
     if (!roleMap.has(node.agent_type_id)) err(errors, "unknown_ref", `graphPlan.nodes[${index}].agent_type_id`, "unknown agent type");
     else referencedRoles.add(node.agent_type_id);
     if (!taskMap.has(node.task_ref)) err(errors, "unknown_ref", `graphPlan.nodes[${index}].task_ref`, "unknown task");
@@ -801,7 +852,9 @@ export function deriveSummary(bundle, suppliedWaves) {
 export function compileBundle(bundle, options = {}) {
   const result = validateBundle(bundle, options);
   if (!result.valid) throw new ContractError(result.errors);
-  return { ...result, bundle };
+  const normalizedBundle = structuredClone(bundle);
+  normalizedBundle.graphPlan.nodes = normalizedBundle.graphPlan.nodes.map((node) => ({ ...node, retry_policy: normalizeRetryPolicy(node.retry_policy) }));
+  return { ...result, bundle: normalizedBundle };
 }
 
 export function approvalMatches(approval, plan) {
@@ -864,13 +917,14 @@ export function createExecutionState(compiled) {
     execution_run_id: `${compiled.bundle.graphPlan.plan_id}-v${compiled.bundle.graphPlan.plan_version}`,
     plan_status: "awaiting_user_approval",
     plan_hash: compiled.hash,
+    interventions: [],
     nodes: Object.fromEntries(compiled.bundle.graphPlan.nodes.map((node) => [node.node_id, { status: "blocked", attempt: 0 }])),
   };
 }
 
 function dependencyEligibleNodeIds(compiled, state, approval, artifactRegistry) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(approval, plan)) return [];
+  if (!approvalMatches(approval, plan) || state.plan_status === "user_intervention_required") return [];
   const acceptedArtifacts = new Set(list(artifactRegistry.artifacts).filter((artifact) => artifact.status === "accepted").map((artifact) => artifact.artifact_contract_id));
   const predecessors = new Map(plan.nodes.map((node) => [node.node_id, []]));
   for (const edge of plan.edges) predecessors.get(edge.to.node_id)?.push(edge);
@@ -938,11 +992,7 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
   if (priorIdentityRuns.some((run) => run.node_id !== nodeId)) throw new Error("every different Node must use a distinct Agent instance across the full execution-run history");
   const attempt = state.nodes[nodeId].attempt + 1;
   if (priorIdentityRuns.length) {
-    const priorAttempt = Math.max(...priorIdentityRuns.map((run) => run.attempt));
-    const exception = list(approval.approved_agent_instance_reuse_exceptions).find((item) =>
-      item.node_id === nodeId && item.from_attempt === priorAttempt && item.to_attempt === attempt
-      && item.agent_instance_id === agentInstanceId && isNonEmpty(item.reason));
-    if (!exception) throw new Error("retry Agent instances must be fresh unless an exact approval-bound reuse exception names the Node, attempts, instance, and reason");
+    throw new Error("every retry and resumed attempt requires a fresh Agent instance");
   }
   if (node.node_type === "validation") {
     const task = compiled.bundle.tasks.find((item) => item.task_id === node.task_ref);
@@ -1041,10 +1091,7 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     if (new Set(identityRuns.map((item) => item.node_id)).size > 1) err(errors, "agent_instance_isolation", `${at}.agent_instance_id`, "every different Node must use a distinct Agent instance across full execution-run history");
     const sameNodeRuns = identityRuns.filter((item) => item.node_id === run.node_id).sort((a, b) => a.attempt - b.attempt);
     const prior = sameNodeRuns.findLast((item) => item.attempt < run.attempt);
-    if (prior) {
-      const exception = list(approval?.approved_agent_instance_reuse_exceptions).find((item) => item.node_id === run.node_id && item.from_attempt === prior.attempt && item.to_attempt === run.attempt && item.agent_instance_id === run.agent_instance_id && isNonEmpty(item.reason));
-      if (!exception) err(errors, "agent_instance_reuse", `${at}.agent_instance_id`, "retry reuse requires an exact approval-bound exception; fresh Agent instance is the default");
-    }
+    if (prior) err(errors, "agent_instance_reuse", `${at}.agent_instance_id`, "every retry and resumed attempt requires a fresh Agent instance");
     if (node?.node_type !== "validation") validateAgentHandoff(compiled, node, run, artifactRegistry, coordinatorAgentId, at, errors);
     if (node?.node_type === "validation") {
       if (run.agent_instance_id === coordinatorAgentId) err(errors, "validator_independence", `${at}.agent_instance_id`, "validator must be distinct from the coordinator and every non-validation agent in the execution run");
@@ -1167,16 +1214,139 @@ export function assertNodeSubmission(task, nodeRun, artifactRegistry) {
   }
 }
 
-export function staleDescendants(compiled, state, changedNodeId) {
-  const descendants = [];
-  const pending = [...(compiled.topology.outgoing.get(changedNodeId) ?? [])];
+function descendantIds(compiled, nodeId) {
+  const result = [];
+  const pending = [...(compiled.topology.outgoing.get(nodeId) ?? [])];
   const seen = new Set();
   while (pending.length) {
     const id = pending.shift();
     if (seen.has(id)) continue;
-    seen.add(id); descendants.push(id);
+    seen.add(id); result.push(id);
     pending.push(...(compiled.topology.outgoing.get(id) ?? []));
   }
+  return result;
+}
+
+function latestNodeRun(nodeRunRegistry, nodeId) {
+  return list(nodeRunRegistry?.entries).filter((run) => run.node_id === nodeId).sort((a, b) => b.attempt - a.attempt)[0];
+}
+
+export function formatInterventionNotice(details) {
+  const paused = details.paused_descendants.length ? details.paused_descendants.join(", ") : "none";
+  const artifacts = details.preserved_artifacts.length ? details.preserved_artifacts.join(", ") : "none";
+  return `Node ${details.node_id} needs user intervention after ${details.attempts} attempt(s). Category: ${details.category}. Reason: ${details.reason}. Paused: ${paused}. Preserved artifacts: ${artifacts}. Actions: continue, revise, cancel, corrective-input.`;
+}
+
+export function recordNodeFailure(compiled, state, nodeRunRegistry, artifactRegistry, nodeId, failure, { recordedAt } = {}) {
+  const node = compiled.bundle.graphPlan.nodes.find((item) => item.node_id === nodeId);
+  const nodeState = state.nodes?.[nodeId];
+  const run = latestNodeRun(nodeRunRegistry, nodeId);
+  if (!node || !nodeState || !run) throw new Error(`cannot record failure for unknown or unstarted Node ${nodeId}`);
+  if (run.status !== "active" && run.status !== "submitted") throw new Error(`Node ${nodeId} has no active or submitted attempt to fail`);
+  const policy = normalizeRetryPolicy(node.retry_policy);
+  const category = classifyFailure(failure);
+  const fingerprint = failureFingerprint(failure);
+  const priorFailures = list(nodeRunRegistry.entries).filter((item) => item.node_id === nodeId && item.attempt < run.attempt && item.failure).sort((a, b) => b.attempt - a.attempt);
+  let consecutive = 1;
+  for (const prior of priorFailures) {
+    if (prior.failure.fingerprint !== fingerprint) break;
+    consecutive += 1;
+  }
+  let decision = "automatic-retry";
+  let decisionReason = "retryable-below-limits";
+  if (category === "non-retryable") { decision = "user-intervention"; decisionReason = "non-retryable"; }
+  else if (category === "user-action-required") { decision = "user-intervention"; decisionReason = failure?.category === "user-action-required" ? "user-action-required" : "unknown-failure"; }
+  else if (run.attempt >= policy.max_attempts) { decision = "user-intervention"; decisionReason = "maximum-attempts-exhausted"; }
+  else if (consecutive >= policy.consecutive_equivalent_failure_limit) { decision = "user-intervention"; decisionReason = "equivalent-failure-threshold-reached"; }
+  const failureDecision = {
+    category,
+    reason: redactFailureReason(failure?.reason ?? failure?.message ?? failure?.error),
+    fingerprint,
+    consecutive_equivalent_failures: consecutive,
+    decision,
+    decision_reason: decisionReason,
+    ...(recordedAt ? { recorded_at: recordedAt } : {}),
+  };
+  run.status = "failed";
+  run.failure = failureDecision;
+  if (recordedAt) run.ended_at = recordedAt;
+  state.nodes[nodeId] = { ...nodeState, status: decision === "automatic-retry" ? "ready" : "user_intervention_required", attempt: run.attempt, retry_policy: policy, retry_decision: failureDecision };
+  if (decision === "automatic-retry") return { ...failureDecision, retry_policy: policy, next_attempt: run.attempt + 1 };
+
+  const descendants = descendantIds(compiled, nodeId);
+  for (const id of descendants) {
+    const current = state.nodes[id];
+    if (!current || ["accepted", "integrated", "skipped", "cancelled"].includes(current.status)) continue;
+    state.nodes[id] = { ...current, status: "paused", paused_by: nodeId, status_before_pause: current.status };
+    for (const descendantRun of list(nodeRunRegistry.entries).filter((item) => item.node_id === id && item.status === "active")) descendantRun.status = "paused";
+  }
+  state.plan_status = "user_intervention_required";
+  state.intervention = { node_id: nodeId, reason: decisionReason, attempts: run.attempt, paused_descendants: descendants };
+  const preserved = list(artifactRegistry?.artifacts).filter((artifact) => artifact.producer?.node_id === nodeId).map((artifact) => artifact.artifact_id).filter(Boolean).sort();
+  const notice = {
+    node_id: nodeId,
+    attempts: run.attempt,
+    category,
+    reason: failureDecision.reason,
+    paused_descendants: descendants,
+    preserved_artifacts: preserved,
+    allowed_actions: ["continue", "revise", "cancel", "corrective-input"],
+  };
+  return { ...failureDecision, retry_policy: policy, notice: { ...notice, message: formatInterventionNotice(notice) } };
+}
+
+export function applyInterventionAction(compiled, state, nodeRunRegistry, approval, nodeId, actionInput) {
+  const allowed = ["continue", "revise", "cancel", "corrective-input"];
+  if (!isObject(actionInput) || !allowed.includes(actionInput.action)) throw new Error("intervention action must be exactly one of continue, revise, cancel, or corrective-input");
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("intervention action requires the unchanged approved plan identity");
+  if (state.plan_status !== "user_intervention_required" || state.nodes?.[nodeId]?.status !== "user_intervention_required") throw new Error(`${nodeId} is not awaiting user intervention`);
+  if (!isNonEmpty(actionInput.actor) || !isNonEmpty(actionInput.recorded_at) || Number.isNaN(Date.parse(actionInput.recorded_at))) throw new Error("intervention action requires an actor and ISO timestamp");
+  if (actionInput.changes_plan === true && actionInput.action === "continue") throw new Error("scope or contract changes require revise and a new Plan version with approval");
+  const currentAttempt = state.nodes[nodeId].attempt;
+  const record = {
+    record_id: `${state.execution_run_id}-${nodeId}-intervention-${list(nodeRunRegistry.intervention_records).length + 1}`,
+    node_id: nodeId,
+    action: actionInput.action,
+    actor: actionInput.actor,
+    recorded_at: actionInput.recorded_at,
+    plan_id: plan.plan_id,
+    plan_version: plan.plan_version,
+    plan_hash: compiled.hash,
+    ...(isNonEmpty(actionInput.reason) ? { reason: redactFailureReason(actionInput.reason) } : {}),
+  };
+  if (actionInput.action === "continue") {
+    if (!isNonEmpty(actionInput.blocking_condition_changed)) throw new Error("continue requires a factual blocking_condition_changed record");
+    record.blocking_condition_changed = redactFailureReason(actionInput.blocking_condition_changed);
+    record.resume_from_attempt = currentAttempt;
+    record.next_attempt = currentAttempt + 1;
+    state.nodes[nodeId] = { ...state.nodes[nodeId], status: "ready", resumed_by_record_id: record.record_id };
+    for (const [id, current] of Object.entries(state.nodes)) if (current.status === "paused" && current.paused_by === nodeId) {
+      state.nodes[id] = { ...current, status: current.status_before_pause === "stale" ? "stale" : "blocked" };
+      delete state.nodes[id].paused_by; delete state.nodes[id].status_before_pause;
+    }
+    state.plan_status = "running";
+    delete state.intervention;
+  } else if (actionInput.action === "revise") {
+    record.requires_new_plan_version = true;
+    state.plan_status = "revision_requested";
+  } else if (actionInput.action === "cancel") {
+    state.nodes[nodeId] = { ...state.nodes[nodeId], status: "cancelled" };
+    for (const [id, current] of Object.entries(state.nodes)) if (current.status === "paused" && current.paused_by === nodeId) state.nodes[id] = { ...current, status: "cancelled" };
+    state.plan_status = "cancelled";
+  } else {
+    if (!isNonEmpty(actionInput.corrective_input_ref)) throw new Error("corrective-input requires a non-sensitive corrective_input_ref");
+    record.corrective_input_ref = actionInput.corrective_input_ref;
+  }
+  if (!Array.isArray(nodeRunRegistry.intervention_records)) nodeRunRegistry.intervention_records = [];
+  nodeRunRegistry.intervention_records.push(record);
+  if (!Array.isArray(state.interventions)) state.interventions = [];
+  state.interventions.push(structuredClone(record));
+  return record;
+}
+
+export function staleDescendants(compiled, state, changedNodeId) {
+  const descendants = descendantIds(compiled, changedNodeId);
   for (const id of descendants) if (!["skipped", "cancelled"].includes(state.nodes[id].status)) state.nodes[id].status = "stale";
   return descendants;
 }
