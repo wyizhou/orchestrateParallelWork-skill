@@ -33,7 +33,7 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 
 1. 冻结目标、非目标、权威输入、约束、权限、写入范围、整体验收和终端产物。
 2. 选择执行档位并写入 `execution_profile`：低风险且不超过四个非验证 Node 使用 `lightweight`；一般复杂工作使用 `standard`；高风险工作使用 `assurance`。轻量模式使用单一 Validator、无专用 Integration Node，并让每个 Node 的测试和 lint 共用一个证据 Artifact；高风险模式至少使用分别聚焦 `conformance` 与 `boundary` 的两个 Validator。
-3. 规划可复用的 Agent Type；必须包含只读、不可修复产物的 Validator 类型。
+3. 规划可复用的 Agent Type；必须包含只读、不可修复产物的 Validator 类型。Agent Type 只是无状态的能力、工具、权限和默认范围模板，不是 Agent 身份，不保存或传递会话历史、Node 状态或其他可变运行状态。
 4. 建立 DAG。Node 是最小可交付单元；Edge 绑定来源输出端口和目标输入端口，数据身份使用 Artifact Contract 而不是文件名。
 5. 为每个 Node 生成一个 Task Contract，并声明输入、输出、功能点、模块、边界维度、测试、lint、验收和失败策略。一个 Node 应只有一个独立重试/失效理由；紧密共享同一不变量的解析、规范化与聚合可以保留为共同基础，能独立交付的接口或写入面必须拆开。逐个功能点扫描数据类型、运算、状态、接口和资源边界，为每个实质风险类别建立 `boundary_dimensions`；聚合有限数值必须单独检查累加溢出/非有限结果，时间戳必须分别考虑日历合法性、受支持精度、相邻值、offset、顺序和 tie。每个维度声明事实型分区、最少样例数和取样策略；精度或排序维度必须使用相邻值或穷举已声明分区。
 6. 建立 Artifact Catalog；包含业务产物以及每个 Node 的测试和 lint 证据产物。轻量模式把同一 Node 的两道门合并到一个证据 Artifact；其他模式分开记录。没有实际 fan-in、跨模块集成或独立失效理由时不要创建 Integration Node。
@@ -74,13 +74,17 @@ Graph 视图必须显示每个 Node 和 Edge；Edge 标出传递的 Artifact。�
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-容量包含顶层 Planner/Coordinator、活动 Worker 和 Validator；Dashboard 进程不计入。未知容量不得按15推断：发现实际能力，无法验证时串行协调或报告限制。
+容量包含顶层 Planner/Coordinator、活动 Worker 和 Validator；Dashboard 进程不计入。未知容量不得按15推断：发现实际能力，无法验证时串行协调或报告限制。每次启动前还必须按 Agent Type 统计该类型当前 `active` 的 Agent Instance；达到 `max_instances` 时不得启动或进入 `active`，即使仍有全局容量。
 
 ## 5. Execute approved nodes
 
 在每次 scheduler tick 检查批准仍有效。只有所有前置 Node 已 `accepted`、必需 Artifact 版本和 digest 已固定、写入面可隔离且有容量时，Node 才从 `blocked` 进入 `ready`。
 
-只由顶层 Coordinator 创建、跟进或终止执行者；执行者和 Validator 不得嵌套委派。给执行者自包含的 Task Contract、确切输入 Artifact、工作目录、允许和禁止范围及验证命令。代码工作使用独立分支/worktree；非代码工作隔离文件、章节、查询、证据或外部影响。
+只由顶层 Coordinator 创建、跟进或终止执行者；执行者和 Validator 不得嵌套委派。每次 Node activation，无论角色是 Worker、研究者、Integration 还是 Validator，都必须启动一个与 Coordinator 及本次运行中所有其他 Node 不同的全新 Agent Instance；同一 Agent Type 可以复用模板，但不同 Node 永不复用 Agent Instance。每次启动都必须显式使用宿主适配器定义的全新零历史模式，并记录 `context_mode: "fresh"` 和 `inherited_turn_count: 0`；不得继承父级或其他 Node 的对话历史。
+
+启动前由 Coordinator 为该 Node 建立 digest 绑定的 launch envelope，调用真实宿主 Agent 工具后记录 host launch receipt，并把两者保存为 Node Run 的启动证据。仓库脚本可以生成、规范化或校验证据，但不能调用、模拟或冒充宿主启动。只向 Agent 传递任务本地的事实 handoff：完整 Task Contract、权威输入、精确绑定的已接受上游 Artifact、允许和禁止范围、测试/lint 门及已批准外部影响；不得依靠隐藏会话历史补足任务。Validator 仍适用第7节更窄的事实白名单。
+
+重试默认创建新的 Agent Instance 和新的启动证据。只有批准内容明确声明了特定 Node 的复用例外、理由和边界时，才可在该 Node 的后续 attempt 复用；新增或扩大例外会改变计划 hash 并要求重新批准。例外绝不允许跨 Node 复用，也不允许继承对话历史。代码工作使用独立分支/worktree；非代码工作隔离文件、章节、查询、证据或外部影响。
 
 要求每个 Node 返回实际产物及原始证据。测试或 lint 未运行、失败或缺少证据时，Node 不得进入 `submitted`、不得注册 accepted Artifact、不得释放下游。只接受计划中已批准的等价检查；执行者不能临时豁免。
 
@@ -100,11 +104,11 @@ Artifact Catalog 是批准前的计划契约；Artifact Registry 只登记实际
 
 ## 7. Validate facts independently
 
-每个功能点和模块至少映射到一个未参与其实现的 Validator。Validator 第一轮必须使用新的 Agent Instance 和不继承父级对话历史的全新上下文，只接收由已批准事实合同确定性生成的结构化 handoff manifest：验证与 Node ID、源计划身份、Validator/Coordinator 身份、功能点及预期行为、模块及路径、权威输入引用、精确 Artifact 绑定（contract ID、Artifact ID、版本和 SHA-256 digest）、可复现一致性步骤，以及非空的事实型 `boundary_checks`。每个检查必须引用上游 `task_id:boundary_dimension_id`，覆盖其全部分区和最低样例数；Validator 自行生成具体输入，不接收实现者样例。现有测试通过不能替代独立生成的边界输入。
+每个功能点和模块至少映射到一个未参与其实现的 Validator。每次 Validator activation 都遵守第5节的全新 Agent Instance、零继承历史和启动证据规则；此外，其第一轮只接收由已批准事实合同确定性生成的结构化 handoff manifest：验证与 Node ID、源计划身份、Validator/Coordinator 身份、功能点及预期行为、模块及路径、权威输入引用、精确 Artifact 绑定（contract ID、Artifact ID、版本和 SHA-256 digest）、可复现一致性步骤，以及非空的事实型 `boundary_checks`。每个检查必须引用上游 `task_id:boundary_dimension_id`，覆盖其全部分区和最低样例数；Validator 自行生成具体输入，不接收实现者样例。现有测试通过不能替代独立生成的边界输入。
 
 不要向 Validator 提供实现者或 Coordinator 总结、自评、论证、推荐结论、预期结论、已知结果或缺陷导向、修复叙事，或任何继承的会话内容。Validator 默认只读，只输出 expected/observed、命令或步骤、退出码、状态、证据和覆盖缺口；不得修改产物。
 
-调用真实宿主 Agent 工具前，先生成确定性的启动 envelope；仓库脚本只生成和校验审计面，不伪装成宿主调用。宿主返回后，由 Coordinator 把实际 launch ID、宿主 receipt 引用、Coordinator 身份、零继承上下文观测和 envelope digest 写入 receipt，再把两者纳入 `validator_handoff.launch_context`。随后按确定性序列化规则计算覆盖完整启动证据的 `handoff_digest`，并记录 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、启动 receipt 缺失、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作、生产待验证 Artifact 或服务另一验证 Node 时，不得进入 active 或 accepted；同一验证 Node 的重试可以复用其 Agent Instance。宿主适配器必须把零历史要求映射为明确的首次 Validator 启动参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
+调用真实宿主 Agent 工具前，先生成确定性的启动 envelope；仓库脚本只生成和校验审计面，不伪装成宿主调用。宿主返回后，由 Coordinator 把实际 launch ID、宿主 receipt 引用、Coordinator 身份、零继承上下文观测和 envelope digest 写入 receipt，再把两者纳入 `validator_handoff.launch_context`。随后按确定性序列化规则计算覆盖完整启动证据的 `handoff_digest`，并记录 `context_mode: "fresh"`、源计划 ID/version/hash、每项精确 Artifact 绑定及 Validator/Coordinator Agent 身份；验证 Node 的 `input_artifacts` 必须复制相同绑定。上下文不是全新、启动 receipt 缺失、digest 或绑定不匹配、Agent Instance 曾承担 Coordinator/非验证工作、生产待验证 Artifact 或服务另一验证 Node 时，不得进入 active 或 accepted。Validator 重试也默认使用全新实例；只有同一验证 Node 获得批准绑定的复用例外且仍保持事实白名单和只读时才可复用，绝不跨验证 Node。宿主适配器必须把零历史要求映射为每次 Validator 启动的明确参数；省略上下文设置、完整历史或任何 bounded history 均不合规。
 
 Validator 必须把每个声明检查的实际 `case_id`、分区、生成输入或 fixture 引用、expected/observed、状态和证据写入 Node Run 的 `validation_observations`，并明确 `coverage_gaps`。缺少分区、样例数不足、存在失败样例或仍有覆盖缺口时，Validator Run 不得接受。
 

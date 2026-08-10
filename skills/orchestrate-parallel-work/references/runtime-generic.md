@@ -14,7 +14,7 @@ Prefer the parent runtime configuration when it can satisfy the unit contract. O
 
 When no safe override exists, inherit the parent. When delegation, concurrency, or isolation is unavailable, execute the unit serially under the coordinator or return a plan; never pretend that parallel work occurred.
 
-For every scheduler tick, set `effective_capacity = min(15, runtime_capacity, permission_capacity)`. Count the top-level Planner/Coordinator and every active Worker or Validator. Do not count the localhost Dashboard process. Treat an unknown limit as unverified rather than as 15; reduce or serialize until the actual limit is known.
+For every scheduler tick, set `effective_capacity = min(15, runtime_capacity, permission_capacity)`. Count the top-level Planner/Coordinator and every active Worker or Validator. Do not count the localhost Dashboard process. Treat an unknown limit as unverified rather than as 15; reduce or serialize until the actual limit is known. Separately count each Agent Type's concurrently `active` instances and refuse a launch or `active` transition that would exceed its approved `max_instances`.
 
 For every launch, record:
 
@@ -28,15 +28,19 @@ Capacity and permissions checked:
 Exact branch, workdir, or owned non-code scope:
 ```
 
-## Pass context deliberately
+## Launch fresh instances with task-local context
 
-Give every executor a self-contained unit contract, authoritative inputs, accepted upstream outputs, exact ownership boundary, required validation, and permitted external effects. Use inherited or shared history only for non-Validator units when the host supports it and the unit genuinely needs it; otherwise pass a minimal explicit handoff.
+Treat an Agent Type only as a stateless reusable capability and permission template. For every Node activation and every role, create a new Agent Instance identity distinct from the Coordinator and every other Node in the execution run. Explicitly select the host adapter's fresh zero-history mode and normalize the evidence as `context_mode: "fresh"` and `inherited_turn_count: 0`; never pass parent, sibling, or prior-Node conversation history. If the host cannot guarantee zero inherited history, do not launch the Node and report the capability gap.
 
-Keep research, analysis, and independent validation contexts separate from implementer conclusions. A blind first-pass Validator always starts as a fresh Agent instance in a fresh context with no inherited parent or shared history. If the host cannot guarantee zero inherited history, do not launch the Validator; report that independent validation is unavailable rather than weakening the rule.
+Before the real host call, create a canonical launch envelope bound to the approved plan, Node, Agent Type, new Agent Instance, task-local input identities, and zero-history settings. After the host returns, record its actual launch identity and result in a host receipt bound to the envelope digest and Coordinator recorder identity. Repository utilities may prepare, normalize, or validate this evidence, but they do not call, simulate, or impersonate the host Agent tool. Missing or mismatched envelope/receipt evidence blocks `active` and acceptance for every role.
+
+Give every Agent only a self-contained, task-local factual handoff: its Task Contract; authoritative inputs; exact accepted upstream Artifact bindings including versions and digests; owned and forbidden scopes; required test/lint or equivalent gates; and approved external effects. Do not use hidden history to supply requirements or conclusions. Keep research and analysis inputs factual and scoped. The Validator handoff below is intentionally stricter than this general allowlist.
 
 Construct one deterministic factual handoff manifest from approved contracts. It contains only `schema_version`; `validation_id`; `node_id`; `context_mode: "fresh"`; `validator_agent_instance_id` and `coordinator_agent_instance_id`; exact source `plan_id`, `plan_version`, and `plan_hash`; canonical pre-launch envelope and actual host receipt evidence in `launch_context`; feature point facts; modules; authoritative input references; exact accepted `artifact_bindings` (contract ID, Artifact ID, version, and SHA-256 digest); reproducible conformance steps; factual `boundary_checks`; and the canonical `handoff_digest`. Do not include implementer or Coordinator narrative, summaries, self-assessments, rationale, recommendations, expected conclusions, known results or defects, repair framing, claimed test status, or conversation history.
 
-Generate the launch envelope before calling the actual host Agent tool; repository utilities prepare and validate evidence but do not invoke that tool. After launch, record the host result and Coordinator provenance in a receipt bound to the envelope digest. Then deterministically serialize the complete manifest, compute its SHA-256 `handoff_digest`, and verify every Artifact binding against the accepted Artifact Registry. Store the manifest as Node Run `validator_handoff`, and copy its exact Artifact bindings into the validation Node's `input_artifacts`. A reused Coordinator, non-validation, producer, or distinct-validation-Node Agent identity; inherited history; a stale or mismatched Artifact; or missing launch/audit evidence blocks activation and acceptance. An Agent instance may be reused only for retries of the same validation Node.
+Generate the Validator launch envelope before calling the actual host Agent tool, then record its receipt under the all-role launch policy above. Deterministically serialize the complete manifest, compute its SHA-256 `handoff_digest`, and verify every Artifact binding against the accepted Artifact Registry. Store the manifest as Node Run `validator_handoff`, and copy its exact Artifact bindings into the validation Node's `input_artifacts`. A reused Coordinator, non-validation, producer, or distinct-validation-Node Agent identity; inherited history; a stale or mismatched Artifact; or missing launch/audit evidence blocks activation and acceptance.
+
+Retries create a new Agent Instance and new launch evidence by default for every role. Reuse requires an explicit approval-bound exception scoped to a later attempt of the same Node, with rationale and boundaries; it never permits inherited history or cross-Node reuse. A Validator retry may use such an exception only while remaining fact-only, read-only, and isolated from every other validation Node.
 
 ## Isolate work safely
 

@@ -26,10 +26,10 @@ flowchart LR
 
 - **依赖决定并行**：只有输入稳定、写入面互不冲突的 Node 才会同时运行。
 - **批准绑定内容**：Graph、Task、Artifact、范围或验证契约变化都会产生新 hash，并使旧批准失效；批准前状态为 `awaiting_user_approval`。
-- **动态容量**：`effective_capacity = min(15, 平台实际容量, 当前权限容量)`。
+- **动态容量**：`effective_capacity = min(15, 平台实际容量, 当前权限容量)`，并在运行时按类型强制执行 `max_instances`。
 - **按风险选择档位**：低风险小图使用轻量模式，一般复杂任务使用标准模式，高风险任务使用双 Validator 高保障模式。
 - **可编译的边界覆盖**：精度、排序、溢出等风险必须拆成具名分区和最低样例数；Validator 必须留下实际生成样例和 observed evidence。
-- **盲验上下文隔离**：首次 Validator 使用新的 Agent Instance 和零历史上下文，只接收确定性事实 manifest；Codex 启动前生成 envelope，真实宿主调用后记录 receipt，并机器校验精确的 `fork_turns: "none"` 与零继承 turns。
+- **全角色上下文隔离**：Agent Type 只是无状态模板；每个 Node 都以新的 Agent Instance、`fork_turns: "none"` 和零继承历史启动，不同 Node 永不复用实例。每次启动都有 digest 绑定的 envelope 与真实宿主 receipt，只接收任务本地事实 handoff；重试默认新实例，复用必须是批准绑定的同 Node 例外。Validator 继续使用更窄的事实白名单。
 - **可恢复、可审计**：Artifact 版本、digest、Node attempt、批准记录和事件流共同保存完整血缘。
 
 ## 能做什么

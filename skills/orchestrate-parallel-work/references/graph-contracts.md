@@ -37,7 +37,7 @@ Plan data and runtime state must not overwrite one another. Counts in `summary` 
 
 ## Model roles, Nodes, and Edges
 
-Agent Types are reusable templates; Agent instances exist only in Node Run records. Include a top-level Planner/Coordinator and at least one read-only Validator type. Reject unused role types.
+Agent Types are stateless reusable capability, tool, permission, and default-scope templates. They are not identities and never contain mutable conversation history, Node state, attempts, or runtime results. Agent Instances exist only in runtime records. Include a top-level Planner/Coordinator and at least one read-only Validator type. Reject unused role types.
 
 Each Node references exactly one Task Contract, and each Task belongs to exactly one Node. Use `work`, `integration`, or `validation` Node types. A Node is large enough to deliver a useful feature/module result but has exactly one independent reason to retry, invalidate, or reassign. Keep operations together when they enforce one tightly coupled invariant; split independently deliverable interfaces, owners, external effects, or failure domains.
 
@@ -61,7 +61,9 @@ Every non-Validator Task freezes feature points, modules, authoritative inputs, 
 
 Validator Tasks additionally freeze conformance steps and factual boundary checks. Each check references an upstream dimension as `<task_id>:<dimension_id>` and must cover the same category, every declared partition, and at least the declared minimum case count. Overlapping same-wave write or external-effect scopes require a dependency or plan rejection.
 
-Every current Validator Node Run stores `validator_handoff.launch_context` with a deterministic pre-launch envelope and an actual host receipt bound to that envelope. The complete handoff digest covers this context evidence. Historical runs without the current evidence remain audit history but cannot satisfy a new activation or acceptance check.
+Every Node activation creates a fresh Agent Instance that is distinct from the Coordinator and every other Node in the execution run. Different Nodes never share an instance. Every Node Run stores a deterministic pre-launch envelope and the actual host launch receipt bound to its digest, proving `context_mode: "fresh"`, `fork_turns: "none"`, and `inherited_turn_count: 0`. Its task-local factual handoff contains only the Task Contract, authoritative inputs, exact accepted upstream Artifact bindings, scopes, gates, and approved effects; Validator handoffs use the stricter allowlist in `validation.md`. Repository scripts may prepare and validate these records but never invoke, simulate, or impersonate the host launch. Historical runs without current launch evidence remain audit history and cannot satisfy a new activation or acceptance check.
+
+A retry creates a fresh Agent Instance by default. Reuse is allowed only for a later attempt of the same Node when the canonical approved plan contains an explicit, scoped reuse exception with its rationale and boundaries; adding or widening one invalidates approval. An exception never permits cross-Node identity reuse or inherited history. Validator retries remain subject to the stricter fact-only and read-only rules in `validation.md`.
 
 The Artifact Catalog declares planned business outputs and validation evidence. Every contract has exactly one producer. A zero-consumer Artifact must be a declared terminal output or evidence output. Report total contracts together with separate delivery/evidence counts; before approval, actual Artifact count is zero. In lightweight mode, both gate contracts reference the same evidence output; do not create separate empty wrappers. Do not create an intermediate business Artifact unless an Edge, terminal delivery, recovery boundary, or audit requirement consumes it.
 
@@ -83,4 +85,4 @@ Use:
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-Count the Planner/Coordinator, Workers, and Validators; do not count the Dashboard. If effective capacity is one, coordinate serially without delegated Workers. Never claim parallelism that did not occur.
+Count the Planner/Coordinator, Workers, and Validators; do not count the Dashboard. At every launch and `active` transition, also count concurrently active Agent Instances by `agent_type_id` and reject the transition when it would exceed that type's approved `max_instances`. If effective capacity is one, coordinate serially without delegated Workers. Never claim parallelism that did not occur.

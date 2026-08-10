@@ -72,6 +72,12 @@ Task Contract 冻结目标、功能点、模块、输入输出、负责与禁止
 
 精度和排序维度必须使用相邻值或穷举已声明分区，避免宽泛的“已测试时间排序”掩盖亚毫秒等缺口。
 
+### Agent Type 与 Agent Instance
+
+Agent Type 是无状态的能力、工具、权限和默认范围模板，不承载身份、会话历史、Node 状态或 attempt 结果。每次 Node activation 都创建与 Coordinator 及其他 Node 不同的 Agent Instance；不同 Node 永不共享实例。每次启动统一记录 `context_mode: "fresh"`、`fork_turns: "none"`、`inherited_turn_count: 0`，并只传递 Task Contract、权威输入、精确 accepted Artifact 绑定、范围、门禁和已批准外部影响组成的任务本地事实 handoff。
+
+启动前生成绑定计划、Node、实例和输入身份的 envelope；真实宿主启动后，由 Coordinator 保存绑定 envelope digest 的 host receipt。仓库脚本只生成、规范化和校验审计记录，不调用、模拟或冒充宿主 Agent 工具。重试默认创建新实例；只有批准内容明确列出的同 Node 复用例外才允许复用，且仍禁止历史继承和跨 Node 复用。
+
 ### Artifact
 
 Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版本记录生产 Node、attempt、Agent、URI、文件、SHA-256 digest 和验证证据。重试创建新版本；已接受输入变化会使传递依赖者进入 `stale`。
@@ -86,15 +92,15 @@ Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-容量包含 Coordinator、Worker 和 Validator，不包含 Dashboard。Node 只有在全部前置 Node 与所需 Artifact 已接受、写入面无冲突且容量可用时才进入 `ready`。
+容量包含 Coordinator、Worker 和 Validator，不包含 Dashboard。Node 只有在全部前置 Node 与所需 Artifact 已接受、写入面无冲突且容量可用时才进入 `ready`。启动和进入 `active` 前还按 `agent_type_id` 统计并发活动实例；超过该类型批准的 `max_instances` 时调度器拒绝转换。
 
 ## 5. 交付与独立验证
 
 每个 Node 必须提交测试与 lint 的原始证据。测试不适用时只能使用计划中已声明并由用户批准的等价检查。
 
-Validator 第一轮必须运行在新的 Agent Instance 和零继承历史的全新上下文中。输入是从已批准事实合同确定性生成的 manifest，只包含验证与 Node ID、源计划身份、Validator/Coordinator 身份、启动证据、功能点、模块、权威输入、精确 Artifact 绑定（contract ID、Artifact ID、accepted version、SHA-256 digest）、一致性步骤和事实型边界维度；不得包含实现者或 Coordinator 叙事、自评、已知结果/缺陷、修复框架或导向性结论。Codex 适配器先生成启动 envelope，再由真实宿主工具启动；宿主返回后，Coordinator 记录带 host launch/receipt 引用和自身身份的 receipt。运行时要求精确的 `fork_turns: "none"` 与 `inherited_turn_count: 0`，省略、`"all"` 和任何正数 bounded history 均被拒绝。
+Validator 每次 activation 都遵守全角色的新 Agent Instance、零继承历史和启动证据规则。其输入进一步收窄为从已批准事实合同确定性生成的 manifest，只包含验证与 Node ID、源计划身份、Validator/Coordinator 身份、启动证据、功能点、模块、权威输入、精确 Artifact 绑定（contract ID、Artifact ID、accepted version、SHA-256 digest）、一致性步骤和事实型边界维度；不得包含实现者或 Coordinator 叙事、自评、已知结果/缺陷、修复框架或导向性结论。Codex 适配器要求每次启动精确使用 `fork_turns: "none"` 与 `inherited_turn_count: 0`；省略、`"all"` 和任何正数 bounded history 均被拒绝。
 
-`validator_handoff.launch_context` 保存完整 envelope 和 receipt，`handoff_digest` 覆盖两者。完整 manifest 还记录 `context_mode: "fresh"`、源 `plan_id`/`plan_version`/`plan_hash`、精确 `artifact_bindings` 以及 Validator/Coordinator Agent Instance；验证 Node 的 `input_artifacts` 复制相同的 Artifact contract ID、Artifact ID、version 和 digest。仓库脚本不声称能调用宿主 Agent 工具，只负责两阶段审计面的生成与校验。Validator 身份不得与 Coordinator、任何非验证 Agent、待验证 Artifact 生产者或另一验证 Node 相同；只有同一验证 Node 的重试可以复用其 Agent Instance。启动 receipt、绑定、digest、身份或上下文证据缺失或不匹配会阻止 active 和 accepted。旧 Validator Run 若没有新启动证据，只保留为历史审计，必须生成新 attempt 才能通过当前 schema。每个边界检查必须记录实际生成样例：
+`validator_handoff.launch_context` 保存完整 envelope 和 receipt，`handoff_digest` 覆盖两者。完整 manifest 还记录 `context_mode: "fresh"`、源 `plan_id`/`plan_version`/`plan_hash`、精确 `artifact_bindings` 以及 Validator/Coordinator Agent Instance；验证 Node 的 `input_artifacts` 复制相同的 Artifact contract ID、Artifact ID、version 和 digest。Validator 身份不得与 Coordinator、任何非验证 Agent、待验证 Artifact 生产者或另一验证 Node 相同。Validator 重试默认新实例；只有批准绑定的同 Node 例外且保持事实白名单与只读时才可复用。启动 receipt、绑定、digest、身份或上下文证据缺失或不匹配会阻止 active 和 accepted。旧 Validator Run 若没有新启动证据，只保留为历史审计，必须生成新 attempt 才能通过当前 schema。每个边界检查必须记录实际生成样例：
 
 ```text
 case_id / partition / generated input or fixture reference
