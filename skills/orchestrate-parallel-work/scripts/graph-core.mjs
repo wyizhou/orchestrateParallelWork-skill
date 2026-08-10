@@ -60,12 +60,25 @@ export function normalizeRetryPolicy(policy) {
   return normalized;
 }
 
-const SECRET_VALUE = /\b(api[_-]?key|token|secret|password|authorization|cookie)\b\s*[:=]\s*([^\s,;]+)/gi;
-const BEARER_VALUE = /\bbearer\s+[a-z0-9._~+\/-]+=*/gi;
+const AUTHORIZATION_VALUE = /\b((?:proxy[_-]?)?authorization)\b[ \t]*[:=][ \t]*(?:(?:bearer|basic|digest)[ \t]+)?[^\s,;]+/gi;
+const SECRET_VALUE = /\b(api[_-]?key|token|secret|password|cookie)\b[ \t]*[:=][ \t]*([^\s,;]+)/gi;
+const BEARER_VALUE = /\bbearer[ \t]+[^\s,;]+/gi;
+const STACK_FRAME_LINE = /^\s*(?:at\s+|[^\s@]+@(?:file:\/\/|\/|[a-z]:[\\/]|\\\\)).*$/i;
+const PRIVATE_PATH = /(?:file:\/\/)?(?:\/(?:Users|home|private|var|tmp|Volumes)\/[^\s),;]+|[a-z]:\\[^\s),;]+|\\\\[^\s),;]+)/gi;
 
 export function redactFailureReason(value) {
   const source = typeof value === "string" && value.trim() ? value : "Failure requires factual classification";
-  return source.replace(SECRET_VALUE, "$1=[REDACTED]").replace(BEARER_VALUE, "Bearer [REDACTED]").replace(/\s+/g, " ").trim().slice(0, 240);
+  return source
+    .split(/\r?\n/)
+    .filter((line) => !STACK_FRAME_LINE.test(line))
+    .join(" ")
+    .replace(AUTHORIZATION_VALUE, "$1=[REDACTED]")
+    .replace(SECRET_VALUE, "$1=[REDACTED]")
+    .replace(BEARER_VALUE, "Bearer [REDACTED]")
+    .replace(PRIVATE_PATH, "[REDACTED_PATH]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 240);
 }
 
 export function classifyFailure(failure = {}) {
@@ -778,10 +791,38 @@ function acceptedArtifactBindings(task, artifactRegistry) {
   });
 }
 
+function preservedHistoricalArtifactBindings(task, artifactRegistry, recordedBindings) {
+  const expectedContractIds = list(task.validation_brief.artifact_refs).slice().sort();
+  if (list(recordedBindings).length !== expectedContractIds.length) throw new Error("historical validator handoff must retain exactly one binding for every declared artifact");
+  return expectedContractIds.map((artifactContractId) => {
+    const bindings = list(recordedBindings).filter((binding) => binding?.artifact_contract_id === artifactContractId);
+    if (bindings.length !== 1) throw new Error(`historical validator handoff requires exactly one preserved artifact for ${artifactContractId}`);
+    const binding = bindings[0];
+    if (!isNonEmpty(binding.artifact_id) || !Number.isInteger(binding.artifact_version) || binding.artifact_version < 1 || !SHA256_PATTERN.test(binding.digest)) {
+      throw new Error(`preserved artifact ${artifactContractId} lacks an exact id, version, or sha256 digest`);
+    }
+    const matches = list(artifactRegistry?.artifacts).filter((artifact) =>
+      ["accepted", "stale", "rejected"].includes(artifact.status)
+      && artifact.artifact_contract_id === artifactContractId
+      && artifact.artifact_id === binding.artifact_id
+      && artifact.artifact_version === binding.artifact_version
+      && artifact.digest === binding.digest
+    );
+    if (matches.length !== 1) throw new Error(`historical validator handoff requires exactly one matching preserved artifact for ${artifactContractId}`);
+    return {
+      artifact_contract_id: artifactContractId,
+      artifact_id: binding.artifact_id,
+      artifact_version: binding.artifact_version,
+      digest: binding.digest,
+    };
+  });
+}
+
 function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
   validatorAgentInstanceId,
   coordinatorAgentInstanceId,
   launchReceipt,
+  preservedArtifactBindings,
 } = {}) {
   const { task } = validatorNodeAndTask(compiled, nodeId);
   if (!isNonEmpty(validatorAgentInstanceId) || !isNonEmpty(coordinatorAgentInstanceId)) throw new Error("validator and coordinator agent instance ids are required");
@@ -807,7 +848,9 @@ function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
     feature_points: structuredClone(brief.feature_points),
     modules: structuredClone(brief.modules),
     authoritative_input_refs: structuredClone(brief.authoritative_input_refs),
-    artifact_bindings: acceptedArtifactBindings(task, artifactRegistry),
+    artifact_bindings: preservedArtifactBindings === undefined
+      ? acceptedArtifactBindings(task, artifactRegistry)
+      : preservedHistoricalArtifactBindings(task, artifactRegistry, preservedArtifactBindings),
     verification_steps: structuredClone(brief.verification_steps),
     boundary_checks: structuredClone(brief.boundary_checks),
   };
@@ -1105,8 +1148,7 @@ export function validateRuntimeRegistries(compiled, artifactRegistry, nodeRunReg
     if (node?.node_type !== "validation") continue;
     for (const binding of list(run.validator_handoff?.artifact_bindings)) {
       const artifact = list(artifactRegistry?.artifacts).find((candidate) =>
-        candidate.status === "accepted"
-        && candidate.artifact_contract_id === binding.artifact_contract_id
+        candidate.artifact_contract_id === binding.artifact_contract_id
         && candidate.artifact_id === binding.artifact_id
         && candidate.artifact_version === binding.artifact_version
         && candidate.digest === binding.digest
@@ -1155,10 +1197,12 @@ function validateValidatorHandoff(compiled, node, run, artifactRegistry, coordin
   }
   let expected;
   try {
+    const historical = ["stale", "failed", "cancelled"].includes(run.status);
     expected = deriveValidatorHandoff(compiled, node.node_id, artifactRegistry, {
       validatorAgentInstanceId: run.agent_instance_id,
       coordinatorAgentInstanceId: coordinatorAgentId,
       launchReceipt: handoff.launch_context?.launch_receipt,
+      ...(historical ? { preservedArtifactBindings: handoff.artifact_bindings } : {}),
     });
   } catch (error) {
     err(errors, "artifact_binding", `${at}.validator_handoff.artifact_bindings`, error.message);
@@ -1234,7 +1278,8 @@ function latestNodeRun(nodeRunRegistry, nodeId) {
 export function formatInterventionNotice(details) {
   const paused = details.paused_descendants.length ? details.paused_descendants.join(", ") : "none";
   const artifacts = details.preserved_artifacts.length ? details.preserved_artifacts.join(", ") : "none";
-  return `Node ${details.node_id} needs user intervention after ${details.attempts} attempt(s). Category: ${details.category}. Reason: ${details.reason}. Paused: ${paused}. Preserved artifacts: ${artifacts}. Actions: continue, revise, cancel, corrective-input.`;
+  const reason = redactFailureReason(details.reason);
+  return `Node ${details.node_id} needs user intervention after ${details.attempts} attempt(s). Category: ${details.category}. Reason: ${reason}. Paused: ${paused}. Preserved artifacts: ${artifacts}. Actions: continue, revise, cancel, corrective-input.`;
 }
 
 export function recordNodeFailure(compiled, state, nodeRunRegistry, artifactRegistry, nodeId, failure, { recordedAt } = {}) {

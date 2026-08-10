@@ -26,9 +26,11 @@ import {
   effectiveCapacity,
   failureFingerprint,
   classifyFailure,
+  formatInterventionNotice,
   invalidateArtifactDescendants,
   markReadyNodes,
   readyNodeIds,
+  redactFailureReason,
   recordNodeFailure,
   resolveBareApproval,
   staleDescendants,
@@ -614,6 +616,65 @@ test("validator handoff binds every declared exact artifact identity partition",
   assert.throws(() => createValidatorHandoff(compiled, "validate", stale.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", launchReceipt: codexLaunchReceipt(compiled, "validate", "validator-1"), approval: approved(compiled.bundle, compiled.hash) }), /exactly one accepted artifact/);
 });
 
+test("historical Validator runs retain exact stale or rejected Artifact handoffs across retries", () => {
+  const compiled = compileBundle(validBundle());
+  for (const [runStatus, artifactStatus] of [["stale", "stale"], ["failed", "rejected"], ["failed", "accepted"], ["cancelled", "stale"]]) {
+    const historical = validatorRuntime(compiled);
+    historical.validatorRun.status = runStatus;
+    historical.artifacts.artifacts[0].status = artifactStatus;
+    assert.equal(validateRuntimeRegistries(compiled, historical.artifacts, historical.runs).valid, true);
+  }
+
+  const retried = validatorRuntime(compiled);
+  retried.validatorRun.status = "stale";
+  retried.artifacts.artifacts[0].status = "stale";
+  const retryWorker = {
+    node_run_id: "build-a2", node_id: "build", attempt: 2, agent_instance_id: "worker-2",
+    agent_type_id: "developer", status: "accepted", input_artifacts: [], output_artifacts: ["build-artifact-v2"], self_checks: [],
+  };
+  retryWorker.agent_handoff = createAgentHandoff(compiled, "build", retried.artifacts, {
+    agentInstanceId: retryWorker.agent_instance_id, coordinatorAgentInstanceId: "coordinator",
+    launchReceipt: codexLaunchReceipt(compiled, "build", retryWorker.agent_instance_id), approval: approved(compiled.bundle, compiled.hash),
+  });
+  retryWorker.launch_context = structuredClone(retryWorker.agent_handoff.launch_context);
+  retried.runs.entries.push(retryWorker);
+  retried.artifacts.artifacts.push({
+    artifact_id: "build-artifact-v2", artifact_contract_id: "build-result", artifact_version: 2,
+    status: "accepted", producer: { node_id: "build", node_run_id: "build-a2", attempt: 2, agent_instance_id: "worker-2" },
+    digest: `sha256:${"c".repeat(64)}`, created_at: "2026-01-02T00:00:00Z",
+  });
+  assert.equal(validateRuntimeRegistries(compiled, retried.artifacts, retried.runs).valid, true);
+  assert.equal(retried.validatorRun.validator_handoff.artifact_bindings[0].artifact_id, "build-artifact-v1");
+});
+
+test("current Validator runs still require accepted Artifacts and historical bindings remain exact", () => {
+  const compiled = compileBundle(validBundle());
+  for (const runStatus of ["active", "submitted", "accepted"]) {
+    const current = validatorRuntime(compiled);
+    current.validatorRun.status = runStatus;
+    current.artifacts.artifacts[0].status = "stale";
+    assert(validateRuntimeRegistries(compiled, current.artifacts, current.runs).errors.some((item) =>
+      item.code === "artifact_binding" && item.message.includes("exactly one accepted artifact")
+    ));
+  }
+
+  for (const mutate of [
+    (binding) => { binding.artifact_id = "build-artifact-v2"; },
+    (binding) => { binding.artifact_version = 2; },
+    (binding) => { binding.digest = `sha256:${"b".repeat(64)}`; },
+  ]) {
+    const historical = validatorRuntime(compiled);
+    historical.validatorRun.status = "stale";
+    historical.artifacts.artifacts[0].status = "stale";
+    mutate(historical.validatorRun.validator_handoff.artifact_bindings[0]);
+    historical.validatorRun.validator_handoff.handoff_digest = computeValidatorHandoffDigest(historical.validatorRun.validator_handoff);
+    historical.validatorRun.input_artifacts = structuredClone(historical.validatorRun.validator_handoff.artifact_bindings);
+    assert(validateRuntimeRegistries(compiled, historical.artifacts, historical.runs).errors.some((item) =>
+      item.code === "artifact_binding" && item.message.includes("matching preserved artifact")
+    ));
+  }
+});
+
 test("canonical validator handoff digest covers every determinism partition", () => {
   const compiled = compileBundle(validBundle());
   const runtime = validatorRuntime(compiled);
@@ -951,6 +1012,52 @@ test("failure partitions, retry policy boundaries, and intervention actions fail
   const corrective = applyInterventionAction(compiled, state, runs, approval, "build", { action: "corrective-input", actor: "user", recorded_at: "2026-08-10T00:01:00Z", corrective_input_ref: "input://credential-refresh" });
   assert.equal(corrective.action, "corrective-input");
   assert.equal(state.plan_status, "user_intervention_required");
+});
+
+test("failure reasons redact complete authorization credentials and discard private stack frames", () => {
+  const adversarial = "authorization: Bearer live-token.abc_123\nError: denied\n at run (/Users/alice/private/service.mjs:42:7)";
+  const reason = redactFailureReason(adversarial);
+  assert.equal(reason, "authorization=[REDACTED] Error: denied");
+  assert(!reason.includes("live-token"));
+  assert(!reason.includes("/Users/alice"));
+  assert(!reason.includes("at run"));
+
+  const notice = formatInterventionNotice({
+    node_id: "build",
+    attempts: 1,
+    category: "non-retryable",
+    reason: adversarial,
+    paused_descendants: [],
+    preserved_artifacts: [],
+  });
+  assert.match(notice, /Reason: authorization=\[REDACTED\] Error: denied\./);
+  assert(!notice.includes("live-token"));
+  assert(!notice.includes("/Users/alice"));
+});
+
+test("failure redaction handles authorization and stack-path variants independently", () => {
+  const cases = [
+    {
+      input: "Authorization=Bearer another-secret==\r\nError: forbidden\r\n    at async execute (C:\\Users\\alice\\project\\runner.mjs:8:3)",
+      fact: "Error: forbidden",
+      forbidden: ["another-secret", "C:\\Users", "at async execute"],
+    },
+    {
+      input: "proxy-authorization: Basic dXNlcjpwYXNz\nRequest rejected\nhandler@file:///home/alice/app.js:9:2",
+      fact: "Request rejected",
+      forbidden: ["dXNlcjpwYXNz", "/home/alice", "handler@"],
+    },
+    {
+      input: "Bearer eyJhbGciOi.test.signature failed while reading /private/var/service/config.json",
+      fact: "failed while reading [REDACTED_PATH]",
+      forbidden: ["eyJhbGciOi", "/private/var"],
+    },
+  ];
+  for (const { input, fact, forbidden } of cases) {
+    const redacted = redactFailureReason(input);
+    assert(redacted.includes(fact));
+    for (const secret of forbidden) assert(!redacted.includes(secret));
+  }
 });
 
 test("maximum attempt limit intervenes even when the equivalent fingerprint counter resets", () => {
