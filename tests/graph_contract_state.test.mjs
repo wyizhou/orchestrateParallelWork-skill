@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -742,6 +742,16 @@ test("Agent Types are stateless templates and cannot carry conversation state", 
   const bundle = validBundle();
   bundle.agentTypes.agent_types[0].conversation_history = ["parent turn"];
   assert(validateBundle(bundle).errors.some((item) => item.code === "agent_type_template"));
+});
+
+test("Node Run schema requires launch evidence and exactly one role-appropriate handoff", async () => {
+  const schema = JSON.parse(await readFile(new URL("../skills/orchestrate-parallel-work/assets/schemas/node-run-registry.schema.json", import.meta.url), "utf8"));
+  const entry = schema.properties.entries.items;
+  assert(entry.required.includes("launch_context"));
+  assert.deepEqual(entry.oneOf, [
+    { required: ["agent_handoff"], not: { required: ["validator_handoff"] } },
+    { required: ["validator_handoff"], not: { required: ["agent_handoff"] } },
+  ]);
 });
 
 test("work, integration, and validation launches all require exact zero-history host receipts", () => {

@@ -16,7 +16,7 @@ async function fixture() {
   await writeFile(path.join(directory, "artifacts/catalog.json"), JSON.stringify({artifacts:[{artifact_contract_id:"code-1",artifact_type:"source_code",purpose:"delivery"},{artifact_contract_id:"code-test",artifact_type:"check_result",purpose:"evidence"}]}));
   await writeFile(path.join(directory, "artifact-payloads/code.json"), JSON.stringify({artifact_contract_id:"code-1",files:[{path:"src/a.js"}]}));
   await writeFile(path.join(directory, "artifact-registry.json"), JSON.stringify({artifacts:[{artifact_id:"code-1-v1",artifact_contract_id:"code-1",status:"accepted"}]}));
-  await writeFile(path.join(directory, "node-runs.json"), JSON.stringify({coordinator_agent_instance_id:"coordinator",entries:[{node_id:"build",status:"accepted",self_checks:[{gate:"test_gate",status:"passed"},{gate:"lint_gate",status:"passed"}]},{node_id:"verify",status:"active",agent_instance_id:"validator-1",coverage_gaps:["partition pending"],validator_handoff:{validation_id:"verify-core",context_mode:"fresh",handoff_digest:`sha256:${"d".repeat(64)}`,artifact_bindings:[{artifact_contract_id:"code-1",artifact_id:"code-1-v1",artifact_version:1,digest:`sha256:${"a".repeat(64)}`}],launch_context:{launch_envelope:{runtime:"codex"},launch_receipt:{fork_turns:"none",inherited_turn_count:0,host_launch_id:"host-verify-1",host_receipt_ref:"host-receipt://verify/1"}}}}]}));
+  await writeFile(path.join(directory, "node-runs.json"), JSON.stringify({coordinator_agent_instance_id:"coordinator",entries:[{node_id:"build",status:"accepted",agent_instance_id:"worker-1",self_checks:[{gate:"test_gate",status:"passed"},{gate:"lint_gate",status:"passed"}],agent_handoff:{handoff_digest:`sha256:${"c".repeat(64)}`,artifact_bindings:[],launch_context:{launch_envelope:{runtime:"codex"},launch_receipt:{context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,host_launch_id:"host-build-1",host_receipt_ref:"host-receipt://build/1",launch_envelope_digest:`sha256:${"e".repeat(64)}`}}}},{node_id:"verify",status:"active",agent_instance_id:"validator-1",coverage_gaps:["partition pending"],validator_handoff:{validation_id:"verify-core",context_mode:"fresh",handoff_digest:`sha256:${"d".repeat(64)}`,artifact_bindings:[{artifact_contract_id:"code-1",artifact_id:"code-1-v1",artifact_version:1,digest:`sha256:${"a".repeat(64)}`}],launch_context:{launch_envelope:{runtime:"codex"},launch_receipt:{context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,host_launch_id:"host-verify-1",host_receipt_ref:"host-receipt://verify/1"}}}}]}));
   await writeFile(path.join(directory, "events.ndjson"), '{"event_id":"one","type":"started"}\n{"partial":');
   return directory;
 }
@@ -35,6 +35,9 @@ test("loadSnapshot aggregates landed files, counts capacity, and ignores partial
   assert.equal(value.node_runs[1].validator_audit.handoff_digest,`sha256:${"d".repeat(64)}`);
   assert.equal(value.node_runs[1].validator_audit.artifact_bindings[0].artifact_version,1);
   assert.deepEqual(value.node_runs[1].validator_audit.coverage_gaps,["partition pending"]);
+  assert.equal(value.node_runs[0].agent_audit.context_mode,"fresh");
+  assert.equal(value.node_runs[0].agent_audit.host_launch_id,"host-build-1");
+  assert.equal(value.node_runs[0].agent_audit.handoff_digest,`sha256:${"c".repeat(64)}`);
   assert.equal(value.events.length,1);
   assert.deepEqual(value.issues,[]);
 });
