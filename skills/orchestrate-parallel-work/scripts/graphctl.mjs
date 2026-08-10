@@ -9,6 +9,7 @@ import {
   createValidatorHandoff,
   createValidatorLaunchEnvelope,
   loadBundle,
+  resolveBareApproval,
   validateRuntimeRegistries,
 } from "./graph-core.mjs";
 
@@ -17,6 +18,7 @@ function usage() {
   node graphctl.mjs validate <plan-directory> [--require-approval] [--json]
   node graphctl.mjs summary <plan-directory> [--json]
   node graphctl.mjs hash <plan-directory>
+  node graphctl.mjs resolve-approval <plan-directory> --reply <exact-token> --approved-by <identity> [--approved-at <iso-time>]
   node graphctl.mjs agent-launch-envelope <plan-directory> --node <id> --agent-instance <id>
   node graphctl.mjs agent-handoff <plan-directory> --node <id> --artifact-registry <file> --agent-instance <id> --coordinator-agent <id> --launch-receipt <file>
   node graphctl.mjs validator-launch-envelope <plan-directory> --node <id> --validator-agent <id>
@@ -73,6 +75,13 @@ async function main() {
   }
   if (command === "hash") {
     print(compiled.hash, false);
+    return 0;
+  }
+  if (command === "resolve-approval") {
+    const reply = flags.get("--reply");
+    const approvedBy = flags.get("--approved-by");
+    if (reply === undefined || !approvedBy) throw new Error("resolve-approval requires an exact reply and approving identity");
+    print(resolveBareApproval(reply, [bundle], { approvedBy, approvedAt: flags.get("--approved-at") ?? new Date().toISOString() }), true);
     return 0;
   }
   if (command === "agent-launch-envelope") {

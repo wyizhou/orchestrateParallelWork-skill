@@ -26,7 +26,7 @@ Subagents inherit parent permission and sandbox constraints unless the current i
 
 ## Delegation and isolation
 
-Use Codex subagents only from the top-level coordinator. Check live thread capacity before every scheduler tick, include the coordinator and Validators in the effective-capacity count, and reserve enough coordinator capacity to integrate and validate results. Before every launch and `active` transition, also enforce the selected Agent Type's `max_instances` against its concurrently active instances. Never exceed either limit even when Codex exposes more slots.
+Use Codex subagents only from the top-level coordinator. Check live thread capacity before every scheduler tick, include the coordinator and Validators in the effective-capacity count, reserve the Coordinator slot, and dispatch only the Node-ID-lexical capacity-fitting subset after Agent Type and conflict checks. Leave overflow Nodes ready. Effective capacity one fails closed before any subagent launch because a required fresh Validator cannot be the Coordinator. Before every launch and `active` transition, also enforce the selected Agent Type's `max_instances` against its concurrently active instances. Never exceed either limit even when Codex exposes more slots.
 
 For write-heavy code units, create separate branches and worktrees from the accepted integration baseline unless the current Codex surface already provides an equivalent verified isolation mechanism. Pass each executor the exact absolute workdir and branch, and prohibit writes to the coordinator checkout.
 

@@ -192,6 +192,59 @@ function topo(nodes, edges, errors) {
   return { order, waves, outgoing };
 }
 
+function tasksConflict(left, right) {
+  return list(left?.owned_scopes).some((x) => list(right?.owned_scopes).some((y) => scopesOverlap(x, y)))
+    || list(left?.allowed_external_effects).some((x) => list(right?.allowed_external_effects).some((y) => scopesOverlap(x, y)));
+}
+
+function capacityAwareWaves(bundle, topology, errors = []) {
+  const nodes = list(bundle.graphPlan?.nodes);
+  const edges = list(bundle.graphPlan?.edges);
+  const capacity = effectiveCapacity(bundle.graphPlan?.capacity);
+  const delegatedSlots = capacity - 1;
+  if (delegatedSlots < 1) {
+    err(errors, "capacity_one", "graphPlan.capacity.effective_capacity", "effective capacity 1 leaves no slot for a fresh Node Agent distinct from the Coordinator; execution fails closed");
+    return [];
+  }
+  const nodeMap = new Map(nodes.map((node) => [node.node_id, node]));
+  const taskMap = new Map(list(bundle.tasks).map((task) => [task.task_id, task]));
+  const typeLimits = new Map(list(bundle.agentTypes?.agent_types).map((agentType) => [agentType.agent_type_id, agentType.max_instances]));
+  const incoming = new Map(nodes.map((node) => [node.node_id, 0]));
+  for (const edge of edges) if (incoming.has(edge.to?.node_id) && nodeMap.has(edge.from?.node_id)) incoming.set(edge.to.node_id, incoming.get(edge.to.node_id) + 1);
+  const ready = new Set(nodes.filter((node) => incoming.get(node.node_id) === 0).map((node) => node.node_id));
+  const waves = [];
+  let scheduled = 0;
+  while (ready.size) {
+    const wave = [];
+    const typeCounts = new Map();
+    for (const nodeId of [...ready].sort()) {
+      if (wave.length >= delegatedSlots) break;
+      const node = nodeMap.get(nodeId);
+      const typeCount = typeCounts.get(node.agent_type_id) ?? 0;
+      if (typeCount >= (typeLimits.get(node.agent_type_id) ?? 0)) continue;
+      const task = taskMap.get(node.task_ref);
+      if (wave.some((selectedId) => tasksConflict(task, taskMap.get(nodeMap.get(selectedId).task_ref)))) continue;
+      wave.push(nodeId);
+      typeCounts.set(node.agent_type_id, typeCount + 1);
+    }
+    if (wave.length === 0) {
+      err(errors, "capacity", "graphPlan.nodes", "ready Nodes cannot fit Agent Type limits or conflict-free delegated capacity");
+      break;
+    }
+    waves.push(wave);
+    for (const nodeId of wave) {
+      ready.delete(nodeId);
+      scheduled += 1;
+      for (const child of topology.outgoing.get(nodeId) ?? []) {
+        incoming.set(child, incoming.get(child) - 1);
+        if (incoming.get(child) === 0) ready.add(child);
+      }
+    }
+  }
+  if (topology.order.length === nodes.length && scheduled !== nodes.length) err(errors, "capacity", "graphPlan.nodes", "not every Node can be assigned to a capacity-aware wave");
+  return waves;
+}
+
 function reachable(from, target, outgoing) {
   const pending = [from];
   const seen = new Set();
@@ -226,30 +279,57 @@ const BOUNDARY_SAMPLING = new Set(["representative", "boundary-pair", "adjacent-
 function validateExecutionProfile(plan, nodes, tasks, errors) {
   const profile = plan.execution_profile;
   if (!isObject(profile)) return err(errors, "profile", "graphPlan.execution_profile", "is required");
-  const allowed = new Set(["mode", "risk_level", "integration_strategy", "evidence_strategy"]);
+  const allowed = new Set(["mode", "risk_level", "integration_strategy", "evidence_strategy", "selection_basis"]);
   for (const key of Object.keys(profile)) if (!allowed.has(key)) err(errors, "profile", `graphPlan.execution_profile.${key}`, "unsupported profile field");
   if (!PROFILE_MODES.has(profile.mode)) err(errors, "profile", "graphPlan.execution_profile.mode", "must be lightweight, standard, or assurance");
   if (!RISK_LEVELS.has(profile.risk_level)) err(errors, "profile", "graphPlan.execution_profile.risk_level", "must be low, medium, or high");
   if (!["inline", "dedicated"].includes(profile.integration_strategy)) err(errors, "profile", "graphPlan.execution_profile.integration_strategy", "must be inline or dedicated");
   if (!["combined", "separate"].includes(profile.evidence_strategy)) err(errors, "profile", "graphPlan.execution_profile.evidence_strategy", "must be combined or separate");
 
+  const basis = profile.selection_basis;
+  const basisAllowed = new Set(["selected_by", "task_size", "non_validation_node_count", "trust_boundary_count", "risk_assessment", "genuine_fan_in", "independent_integration_failure_domain"]);
+  if (!isObject(basis)) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis", "must factually record model-owned profile selection");
+  else {
+    for (const key of Object.keys(basis)) if (!basisAllowed.has(key)) err(errors, "profile_selection", `graphPlan.execution_profile.selection_basis.${key}`, "unsupported selection fact");
+    if (basis.selected_by !== "model") err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.selected_by", "profile selection is model-owned and cannot be delegated to the user");
+    if (!["small", "multi-unit"].includes(basis.task_size)) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.task_size", "must be small or multi-unit");
+    if (!Number.isInteger(basis.non_validation_node_count) || basis.non_validation_node_count !== nodes.filter((node) => node.node_type !== "validation").length) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.non_validation_node_count", "must equal the factual non-validation Node count");
+    if (!Number.isInteger(basis.trust_boundary_count) || basis.trust_boundary_count < 0) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.trust_boundary_count", "must be a non-negative integer");
+    if (!["stable", "ambiguous-or-changing"].includes(basis.risk_assessment)) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.risk_assessment", "must state whether risk is stable or ambiguous/changing");
+    for (const key of ["genuine_fan_in", "independent_integration_failure_domain"]) if (typeof basis[key] !== "boolean") err(errors, "profile_selection", `graphPlan.execution_profile.selection_basis.${key}`, "must be boolean");
+  }
+
   const nonValidation = nodes.filter((node) => node.node_type !== "validation");
   const validation = nodes.filter((node) => node.node_type === "validation");
+  const actualGenuineFanIn = nodes.some((node) => node.node_type === "integration" && new Set(list(plan.edges).filter((edge) => edge.to?.node_id === node.node_id).map((edge) => edge.from?.node_id)).size >= 2);
+  if (isObject(basis) && basis.genuine_fan_in !== actualGenuineFanIn) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis.genuine_fan_in", "must equal the factual Graph fan-in state");
+  if (validation.length === 0) err(errors, "profile", "graphPlan.execution_profile", "every execution profile requires at least one fresh independent validator node");
   if (profile.mode === "lightweight") {
     if (profile.risk_level !== "low") err(errors, "profile", "graphPlan.execution_profile", "lightweight mode is limited to low-risk work");
     if (nonValidation.length > 4) err(errors, "profile", "graphPlan.execution_profile", "lightweight mode allows at most four non-validation nodes");
     if (validation.length !== 1) err(errors, "profile", "graphPlan.execution_profile", "lightweight mode requires exactly one validator node");
     if (profile.integration_strategy !== "inline") err(errors, "profile", "graphPlan.execution_profile.integration_strategy", "lightweight mode must use inline integration");
     if (profile.evidence_strategy !== "combined") err(errors, "profile", "graphPlan.execution_profile.evidence_strategy", "lightweight mode must combine test and lint evidence per node");
+    if (basis?.task_size !== "small" || basis?.trust_boundary_count > 1 || basis?.risk_assessment !== "stable" || basis?.genuine_fan_in || basis?.independent_integration_failure_domain) err(errors, "profile_selection", "graphPlan.execution_profile.selection_basis", "lightweight requires stable low-risk small work without multi-trust-boundary or dedicated-integration facts");
   }
-  if (profile.risk_level === "high") {
-    if (profile.mode !== "assurance") err(errors, "profile", "graphPlan.execution_profile.mode", "high-risk work requires assurance mode");
+  if (profile.mode === "standard" && profile.risk_level === "high") err(errors, "profile", "graphPlan.execution_profile.mode", "standard mode cannot be used for high-risk work");
+  const assuranceRequired = profile.risk_level === "high" || basis?.trust_boundary_count > 1 || basis?.risk_assessment === "ambiguous-or-changing";
+  if (assuranceRequired) {
+    if (profile.mode !== "assurance") err(errors, "profile", "graphPlan.execution_profile.mode", "high-risk, multi-trust-boundary, or ambiguous/changing-risk work requires assurance mode");
+  }
+  if (profile.mode === "assurance" || assuranceRequired) {
     if (validation.length < 2) err(errors, "profile", "graphPlan.execution_profile", "high-risk work requires at least two independent validator nodes");
     const focuses = new Set(tasks.filter((task) => validation.some((node) => node.task_ref === task.task_id)).map((task) => task.validation_brief?.validation_focus));
-    if (!focuses.has("conformance") || !focuses.has("boundary")) err(errors, "profile", "graphPlan.execution_profile", "high-risk work requires separate conformance and boundary validator focuses");
+    if (!focuses.has("conformance") || !focuses.has("boundary")) err(errors, "profile", "graphPlan.execution_profile", "assurance mode requires separate conformance and boundary validator focuses");
   }
   if (profile.integration_strategy === "inline" && nodes.some((node) => node.node_type === "integration")) {
     err(errors, "profile", "graphPlan.execution_profile.integration_strategy", "inline integration cannot include a dedicated integration node");
+  }
+  const integrationNodes = nodes.filter((node) => node.node_type === "integration");
+  if (profile.integration_strategy === "dedicated" && integrationNodes.length === 0) err(errors, "profile", "graphPlan.execution_profile.integration_strategy", "dedicated integration requires an Integration Node");
+  for (const integrationNode of integrationNodes) {
+    const sourceCount = new Set(list(plan.edges).filter((edge) => edge.to?.node_id === integrationNode.node_id).map((edge) => edge.from?.node_id)).size;
+    if (sourceCount < 2 && basis?.independent_integration_failure_domain !== true) err(errors, "profile", `graphPlan.nodes.${integrationNode.node_id}`, "Integration requires genuine fan-in or a factually recorded independent integration failure domain");
   }
   for (const task of tasks) {
     const testRef = task?.self_validation?.test_gate?.evidence_contract_ref;
@@ -425,6 +505,7 @@ export function validateBundle(bundle, { requireApproval = false } = {}) {
   for (const terminalId of terminal) if (!contractMap.has(terminalId)) err(errors, "unknown_ref", "graphPlan.terminal_outputs", `unknown terminal artifact ${terminalId}`);
 
   const topology = topo(nodes, edges, errors);
+  topology.waves = capacityAwareWaves(bundle, topology, errors);
   if (topology.order.length === nodes.length) {
     for (const node of nodes) {
       if (![...terminalProducers].some((producer) => reachable(node.node_id, producer, topology.outgoing))) err(errors, "orphan_node", `graphPlan.nodes.${node.node_id}`, "does not contribute to a terminal output");
@@ -559,6 +640,7 @@ function deriveAgentLaunchEnvelope(compiled, nodeId, agentInstanceId) {
 export function createAgentLaunchEnvelope(compiled, nodeId, options = {}) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
   if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating an agent launch envelope");
+  if (plan.capacity.effective_capacity <= 1) throw new Error("effective capacity 1 has no delegated Agent slot; launch fails closed");
   return deriveAgentLaunchEnvelope(compiled, nodeId, options.agentInstanceId);
 }
 
@@ -689,7 +771,8 @@ export function createValidatorHandoff(compiled, nodeId, artifactRegistry, optio
 }
 
 export function deriveSummary(bundle, suppliedWaves) {
-  const waves = suppliedWaves ?? topo(list(bundle.graphPlan?.nodes), list(bundle.graphPlan?.edges), []).waves;
+  const topology = topo(list(bundle.graphPlan?.nodes), list(bundle.graphPlan?.edges), []);
+  const waves = suppliedWaves ?? capacityAwareWaves(bundle, topology, []);
   const capacity = effectiveCapacity(bundle.graphPlan.capacity);
   const nodes = new Map(list(bundle.graphPlan?.nodes).map((node) => [node.node_id, node]));
   const typeLimits = new Map(list(bundle.agentTypes?.agent_types).map((agentType) => [agentType.agent_type_id, agentType.max_instances]));
@@ -730,6 +813,43 @@ export function approvalMatches(approval, plan) {
     && approval.approved_capacity >= plan.capacity.effective_capacity;
 }
 
+function approvalScopeFromBundle(bundle) {
+  const approvedExternalEffects = [...new Set(list(bundle.tasks).flatMap((task) => list(task.allowed_external_effects)))].sort();
+  const approvedValidationExceptions = [];
+  for (const task of list(bundle.tasks)) for (const [gate, contract] of Object.entries(task.self_validation ?? {})) {
+    if (contract?.mode === "equivalent") approvedValidationExceptions.push({ task_id: task.task_id, gate, reason: contract.reason });
+  }
+  approvedValidationExceptions.sort((a, b) => `${a.task_id}:${a.gate}:${a.reason}`.localeCompare(`${b.task_id}:${b.gate}:${b.reason}`));
+  return { approvedExternalEffects, approvedValidationExceptions };
+}
+
+export function resolveBareApproval(reply, candidates, { approvedBy = "user", approvedAt = new Date().toISOString() } = {}) {
+  if (reply !== "批准") throw new Error("approval reply must be the exact token 批准");
+  if (!Array.isArray(candidates) || candidates.length !== 1) throw new Error("bare approval requires exactly one current displayed plan candidate");
+  const bundle = candidates[0]?.bundle ?? candidates[0];
+  if (!isObject(bundle?.graphPlan)) throw new Error("approval candidate must contain a Graph bundle");
+  if (!isNonEmpty(bundle.graphPlan.plan_hash) || bundle.graphPlan.plan_hash !== computePlanHash(bundle)) throw new Error("bare approval candidate is stale or changed from its displayed canonical hash");
+  const compiled = compileBundle(bundle);
+  const plan = bundle.graphPlan;
+  const pending = bundle.approval;
+  if (plan.status !== "awaiting_user_approval" || pending?.status !== "awaiting_user_approval") throw new Error("bare approval requires one plan currently awaiting user approval");
+  if (pending.plan_id !== plan.plan_id || pending.plan_version !== plan.plan_version || pending.plan_hash !== compiled.hash) throw new Error("pending approval record does not match the current plan identity");
+  if (!Number.isInteger(pending.approved_capacity) || pending.approved_capacity < plan.capacity.effective_capacity) throw new Error("pending approval capacity does not cover the current plan");
+  const scope = approvalScopeFromBundle(bundle);
+  if (stableStringify(list(pending.approved_external_effects).slice().sort()) !== stableStringify(scope.approvedExternalEffects)) throw new Error("pending approval external effects are stale or ambiguous");
+  const pendingExceptions = list(pending.approved_validation_exceptions).slice().sort((a, b) => `${a.task_id}:${a.gate}:${a.reason}`.localeCompare(`${b.task_id}:${b.gate}:${b.reason}`));
+  if (stableStringify(pendingExceptions) !== stableStringify(scope.approvedValidationExceptions)) throw new Error("pending approval validation exceptions are stale or ambiguous");
+  if (!isNonEmpty(approvedBy) || Number.isNaN(Date.parse(approvedAt))) throw new Error("approval actor and timestamp are required");
+  return {
+    ...structuredClone(pending),
+    status: "approved",
+    approved_by: approvedBy,
+    approved_at: approvedAt,
+    approval_method: "exact-bare-token",
+    approval_token: "批准",
+  };
+}
+
 export function assertPlanTransition(from, to) {
   if (!PLAN_TRANSITIONS[from]?.includes(to)) throw new Error(`illegal plan transition: ${from} -> ${to}`);
 }
@@ -748,14 +868,14 @@ export function createExecutionState(compiled) {
   };
 }
 
-export function readyNodeIds(compiled, state, approval, artifactRegistry = { artifacts: [] }) {
+function dependencyEligibleNodeIds(compiled, state, approval, artifactRegistry) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
   if (!approvalMatches(approval, plan)) return [];
   const acceptedArtifacts = new Set(list(artifactRegistry.artifacts).filter((artifact) => artifact.status === "accepted").map((artifact) => artifact.artifact_contract_id));
   const predecessors = new Map(plan.nodes.map((node) => [node.node_id, []]));
   for (const edge of plan.edges) predecessors.get(edge.to.node_id)?.push(edge);
-  return compiled.topology.order.filter((nodeId) => {
-    if (!["blocked", "failed", "stale"].includes(state.nodes?.[nodeId]?.status)) return false;
+  return plan.nodes.map((node) => node.node_id).sort().filter((nodeId) => {
+    if (!["blocked", "failed", "stale", "ready"].includes(state.nodes?.[nodeId]?.status)) return false;
     return predecessors.get(nodeId).every((edge) => {
       const upstream = state.nodes?.[edge.from.node_id]?.status;
       return ["accepted", "integrated"].includes(upstream)
@@ -764,19 +884,50 @@ export function readyNodeIds(compiled, state, approval, artifactRegistry = { art
   });
 }
 
-export function markReadyNodes(compiled, state, approval, artifactRegistry = { artifacts: [] }) {
-  const ready = readyNodeIds(compiled, state, approval, artifactRegistry);
-  for (const nodeId of ready) {
-    assertNodeTransition(state.nodes[nodeId].status, "ready");
-    state.nodes[nodeId].status = "ready";
+export function readyNodeIds(compiled, state, approval, artifactRegistry = { artifacts: [] }, nodeRunRegistry = { entries: [] }) {
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  const candidates = dependencyEligibleNodeIds(compiled, state, approval, artifactRegistry);
+  const activeRuns = list(nodeRunRegistry?.entries).filter((run) => run.status === "active");
+  const activeAgentIds = new Set(activeRuns.map((run) => run.agent_instance_id));
+  const slots = plan.capacity.effective_capacity - 1 - activeAgentIds.size;
+  if (slots <= 0) return [];
+  const nodeMap = new Map(plan.nodes.map((node) => [node.node_id, node]));
+  const taskMap = new Map(compiled.bundle.tasks.map((task) => [task.task_id, task]));
+  const typeLimits = new Map(compiled.bundle.agentTypes.agent_types.map((agentType) => [agentType.agent_type_id, agentType.max_instances]));
+  const typeCounts = new Map();
+  for (const run of activeRuns) typeCounts.set(run.agent_type_id, (typeCounts.get(run.agent_type_id) ?? 0) + 1);
+  const activeTasks = activeRuns.map((run) => taskMap.get(nodeMap.get(run.node_id)?.task_ref)).filter(Boolean);
+  const selected = [];
+  for (const nodeId of candidates) {
+    if (selected.length >= slots) break;
+    const node = nodeMap.get(nodeId);
+    const task = taskMap.get(node.task_ref);
+    const typeCount = typeCounts.get(node.agent_type_id) ?? 0;
+    if (typeCount >= (typeLimits.get(node.agent_type_id) ?? 0)) continue;
+    if (activeTasks.some((activeTask) => tasksConflict(task, activeTask))) continue;
+    if (selected.some((selectedId) => tasksConflict(task, taskMap.get(nodeMap.get(selectedId).task_ref)))) continue;
+    selected.push(nodeId);
+    typeCounts.set(node.agent_type_id, typeCount + 1);
   }
-  if (ready.length && state.plan_status === "awaiting_user_approval") state.plan_status = "approved";
-  return ready;
+  return selected;
+}
+
+export function markReadyNodes(compiled, state, approval, artifactRegistry = { artifacts: [] }, nodeRunRegistry = { entries: [] }) {
+  const eligible = dependencyEligibleNodeIds(compiled, state, approval, artifactRegistry);
+  for (const nodeId of eligible) {
+    if (state.nodes[nodeId].status !== "ready") {
+      assertNodeTransition(state.nodes[nodeId].status, "ready");
+      state.nodes[nodeId].status = "ready";
+    }
+  }
+  if (eligible.length && state.plan_status === "awaiting_user_approval") state.plan_status = "approved";
+  return readyNodeIds(compiled, state, approval, artifactRegistry, nodeRunRegistry);
 }
 
 export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId, artifactRegistry = { artifacts: [] }, launchReceipt = null) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
   if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("matching plan approval is required before activation");
+  if (plan.capacity.effective_capacity <= 1) throw new Error("effective capacity 1 has no delegated Agent slot; execution fails closed because every Node, including Validators, must use a fresh instance distinct from the Coordinator");
   if (state.nodes?.[nodeId]?.status !== "ready") throw new Error(`${nodeId} is not ready`);
   if (!isNonEmpty(agentInstanceId)) throw new Error("agent instance id is required");
   const coordinator = nodeRunRegistry.coordinator_agent_instance_id;
@@ -804,6 +955,10 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
     )?.producer?.agent_instance_id));
     if (producerAgentIds.has(agentInstanceId)) throw new Error("validator agent instance must be distinct from every accepted artifact producer under validation");
   }
+  const activeRuns = list(nodeRunRegistry.entries).filter((run) => run.status === "active");
+  const agentType = list(compiled.bundle.agentTypes?.agent_types).find((item) => item.agent_type_id === node.agent_type_id);
+  const activeOfTypeBeforeLaunch = new Set(activeRuns.filter((run) => run.agent_type_id === node.agent_type_id).map((run) => run.agent_instance_id));
+  if (activeOfTypeBeforeLaunch.size >= agentType.max_instances) throw new Error(`activation would exceed Agent Type ${node.agent_type_id} max_instances ${agentType.max_instances}`);
   const validatorHandoff = node.node_type === "validation" ? createValidatorHandoff(compiled, nodeId, artifactRegistry, {
     validatorAgentInstanceId: agentInstanceId,
     coordinatorAgentInstanceId: coordinator,
@@ -813,12 +968,11 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
   const agentHandoff = node.node_type === "validation" ? null : createAgentHandoff(compiled, nodeId, artifactRegistry, {
     agentInstanceId, coordinatorAgentInstanceId: coordinator, launchReceipt, approval,
   });
-  const activeRuns = list(nodeRunRegistry.entries).filter((run) => run.status === "active");
+  if (!readyNodeIds(compiled, state, approval, artifactRegistry, nodeRunRegistry).includes(nodeId)) throw new Error(`${nodeId} does not fit the current deterministic capacity, Agent Type, or conflict-aware dispatch subset`);
   const active = new Set(activeRuns.map((run) => run.agent_instance_id));
   active.add(coordinator);
   active.add(agentInstanceId);
   if (active.size > plan.capacity.effective_capacity) throw new Error("activation would exceed effective agent capacity");
-  const agentType = list(compiled.bundle.agentTypes?.agent_types).find((item) => item.agent_type_id === node.agent_type_id);
   const activeOfType = new Set(activeRuns.filter((run) => run.agent_type_id === node.agent_type_id).map((run) => run.agent_instance_id));
   activeOfType.add(agentInstanceId);
   if (activeOfType.size > agentType.max_instances) throw new Error(`activation would exceed Agent Type ${node.agent_type_id} max_instances ${agentType.max_instances}`);

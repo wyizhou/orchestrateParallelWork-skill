@@ -26,6 +26,7 @@ import {
   invalidateArtifactDescendants,
   markReadyNodes,
   readyNodeIds,
+  resolveBareApproval,
   staleDescendants,
   validateBundle,
   validateRuntimeRegistries,
@@ -119,7 +120,7 @@ function validBundle() {
       plan_version: 1,
       status: "awaiting_user_approval",
       goal_contract: { goal: "Produce and validate a result" },
-      execution_profile: { mode: "standard", risk_level: "medium", integration_strategy: "dedicated", evidence_strategy: "separate" },
+      execution_profile: { mode: "standard", risk_level: "medium", integration_strategy: "inline", evidence_strategy: "separate", selection_basis: { selected_by: "model", task_size: "small", non_validation_node_count: 1, trust_boundary_count: 1, risk_assessment: "stable", genuine_fan_in: false, independent_integration_failure_domain: false } },
       capacity: { hard_limit: 15, runtime_limit: 8, permission_limit: 3, effective_capacity: 3 },
       nodes: [
         { node_id: "build", node_type: "work", agent_type_id: "developer", task_ref: "build", input_ports: ["request"], output_ports: ["result", "test", "lint"] },
@@ -241,6 +242,8 @@ function hybridBundle() {
     artifact("docs-test", "docs", "test", "evidence"),
     artifact("docs-lint", "docs", "lint", "evidence"),
   );
+  bundle.graphPlan.execution_profile.selection_basis.non_validation_node_count = 2;
+  bundle.graphPlan.execution_profile.selection_basis.task_size = "multi-unit";
   return bundle;
 }
 
@@ -270,7 +273,7 @@ function parallelBundle() {
       plan_id: "plan-parallel",
       plan_version: 1,
       status: "awaiting_user_approval",
-      execution_profile: { mode: "standard", risk_level: "medium", integration_strategy: "dedicated", evidence_strategy: "separate" },
+      execution_profile: { mode: "standard", risk_level: "medium", integration_strategy: "inline", evidence_strategy: "separate", selection_basis: { selected_by: "model", task_size: "small", non_validation_node_count: 0, trust_boundary_count: 1, risk_assessment: "stable", genuine_fan_in: false, independent_integration_failure_domain: false } },
       capacity: { hard_limit: 15, runtime_limit: 6, permission_limit: 6, effective_capacity: 6 },
       nodes: tasks.map((task) => ({ node_id: task.node_id, node_type: "validation", agent_type_id: "validator", task_ref: task.task_id, input_ports: [], output_ports: ["report", "test", "lint"] })),
       edges: [],
@@ -304,7 +307,8 @@ test("compiler accepts a complete approval-gated serial DAG and derives counts",
 });
 
 test("DAG topology naturally compiles a hybrid parallel-then-serial plan", () => {
-  const compiled = compileBundle(hybridBundle());
+  const bundle = hybridBundle();
+  const compiled = compileBundle(bundle);
   assert.deepEqual(compiled.topology.waves, [["build", "docs"], ["validate"]]);
   assert.equal(compiled.summary.execution_shape, "hybrid");
   assert.equal(compiled.summary.estimated_peak_agents, 3);
@@ -317,6 +321,36 @@ test("independent validation nodes compile as a pure parallel plan", () => {
   assert.deepEqual(compiled.topology.waves, [["validate-left", "validate-right"]]);
   assert.equal(compiled.summary.execution_shape, "parallel");
   assert.equal(compiled.summary.estimated_peak_agents, 3);
+});
+
+test("planned waves and ready dispatch are bounded deterministically with overflow retained", () => {
+  const bundle = parallelBundle();
+  bundle.graphPlan.capacity.runtime_limit = 2;
+  bundle.graphPlan.capacity.permission_limit = 2;
+  bundle.graphPlan.capacity.effective_capacity = 2;
+  const compiled = compileBundle(bundle);
+  assert.deepEqual(compiled.topology.waves, [["validate-left"], ["validate-right"]]);
+  assert.equal(compiled.summary.estimated_peak_agents, 2);
+  assert.equal(compiled.summary.execution_shape, "serial");
+  const approval = { ...approved(bundle, compiled.hash), approved_capacity: 2 };
+  const state = createExecutionState(compiled);
+  const runs = { coordinator_agent_instance_id: "coordinator", entries: [] };
+  assert.deepEqual(markReadyNodes(compiled, state, approval, { artifacts: [] }, runs), ["validate-left"]);
+  assert.equal(state.nodes["validate-left"].status, "ready");
+  assert.equal(state.nodes["validate-right"].status, "ready");
+  assert.deepEqual(readyNodeIds(compiled, state, approval, { artifacts: [] }, runs), ["validate-left"]);
+  runs.entries.push({ node_id: "validate-left", status: "active", agent_instance_id: "validator-left", agent_type_id: "validator" });
+  assert.deepEqual(readyNodeIds(compiled, state, approval, { artifacts: [] }, runs), []);
+  runs.entries[0].status = "accepted";
+  state.nodes["validate-left"].status = "accepted";
+  assert.deepEqual(readyNodeIds(compiled, state, approval, { artifacts: [] }, runs), ["validate-right"]);
+});
+
+test("planned waves honor Agent Type max_instances below global capacity", () => {
+  const bundle = parallelBundle();
+  bundle.agentTypes.agent_types[0].max_instances = 1;
+  const compiled = compileBundle(bundle);
+  assert.deepEqual(compiled.topology.waves, [["validate-left"], ["validate-right"]]);
 });
 
 test("canonical hash ignores lifecycle and derived fields but covers contracts", () => {
@@ -342,6 +376,30 @@ test("exact approval is mandatory before nodes become ready", () => {
   assert.deepEqual(readyNodeIds(compiled, state, approval), []);
 });
 
+test("exact bare approval resolves one immutable awaiting plan and fails closed otherwise", () => {
+  const bundle = validBundle();
+  const hash = computePlanHash(bundle);
+  bundle.graphPlan.plan_hash = hash;
+  bundle.approval = { ...approved(bundle, hash), status: "awaiting_user_approval" };
+  delete bundle.approval.approved_by;
+  delete bundle.approval.approved_at;
+  const record = resolveBareApproval("批准", [bundle], { approvedBy: "mobile-user", approvedAt: "2026-08-10T00:00:00Z" });
+  assert.equal(record.status, "approved");
+  assert.equal(record.plan_id, bundle.graphPlan.plan_id);
+  assert.equal(record.plan_version, bundle.graphPlan.plan_version);
+  assert.equal(record.plan_hash, hash);
+  assert.equal(record.approval_method, "exact-bare-token");
+  for (const reply of [" 批准", "批准 ", "同意", "approve", "批准。", ""]) assert.throws(() => resolveBareApproval(reply, [bundle]), /exact token/);
+  assert.throws(() => resolveBareApproval("批准", []), /exactly one/);
+  assert.throws(() => resolveBareApproval("批准", [bundle, structuredClone(bundle)]), /exactly one/);
+  const changed = structuredClone(bundle);
+  changed.tasks[0].goal = "Changed after display";
+  assert.throws(() => resolveBareApproval("批准", [changed]), /stale or changed/);
+  const terminal = structuredClone(bundle);
+  terminal.graphPlan.status = "superseded";
+  assert.throws(() => resolveBareApproval("批准", [terminal]), /currently awaiting/);
+});
+
 test("scheduler rechecks approval and capacity when activating a node", () => {
   const bundle = validBundle();
   const compiled = compileBundle(bundle);
@@ -359,13 +417,8 @@ test("scheduler rechecks approval and capacity when activating a node", () => {
   constrained.graphPlan.capacity.runtime_limit = 1;
   constrained.graphPlan.capacity.permission_limit = 1;
   constrained.graphPlan.capacity.effective_capacity = 1;
-  const serial = compileBundle(constrained);
-  const serialState = createExecutionState(serial);
-  const serialApproval = { ...approved(constrained, serial.hash), approved_capacity: 1 };
-  const serialRegistry = { coordinator_agent_instance_id: "coordinator", entries: [] };
-  markReadyNodes(serial, serialState, serialApproval);
-  assert.throws(() => activateNode(serial, serialState, serialApproval, serialRegistry, "build", "worker-1", { artifacts: [] }, codexLaunchReceipt(serial, "build", "worker-1", serialApproval)), /capacity/);
-  assert.throws(() => activateNode(serial, serialState, serialApproval, serialRegistry, "build", "coordinator", { artifacts: [] }, codexLaunchReceipt(serial, "build", "coordinator", serialApproval)), /Coordinator/);
+  const serialResult = validateBundle(constrained);
+  assert(serialResult.errors.some((item) => item.code === "capacity_one"));
 });
 
 test("compiler rejects cycles", () => {
@@ -603,6 +656,7 @@ test("compiler requires validator checks to cover declared partitions and case c
 test("execution profiles enforce lightweight trimming and high-risk assurance", () => {
   const lightweight = validBundle();
   lightweight.graphPlan.execution_profile = { mode: "lightweight", risk_level: "low", integration_strategy: "inline", evidence_strategy: "combined" };
+  lightweight.graphPlan.execution_profile.selection_basis = { selected_by: "model", task_size: "small", non_validation_node_count: 1, trust_boundary_count: 1, risk_assessment: "stable", genuine_fan_in: false, independent_integration_failure_domain: false };
   for (const task of lightweight.tasks) {
     task.self_validation.lint_gate.evidence_contract_ref = task.self_validation.test_gate.evidence_contract_ref;
     task.outputs = task.outputs.filter((output) => !output.artifact_contract_ref.endsWith("-lint"));
@@ -618,6 +672,30 @@ test("execution profiles enforce lightweight trimming and high-risk assurance", 
   const result = validateBundle(highRisk);
   assert(result.errors.some((item) => item.code === "profile" && item.message.includes("assurance")));
   assert(result.errors.some((item) => item.code === "profile" && item.message.includes("two independent")));
+});
+
+test("profile selection is model-owned, factual, and ambiguity escalates to assurance", () => {
+  const userSelected = validBundle();
+  userSelected.graphPlan.execution_profile.selection_basis.selected_by = "user";
+  assert(validateBundle(userSelected).errors.some((item) => item.code === "profile_selection" && item.message.includes("model-owned")));
+
+  const staleCount = validBundle();
+  staleCount.graphPlan.execution_profile.selection_basis.non_validation_node_count = 99;
+  assert(validateBundle(staleCount).errors.some((item) => item.code === "profile_selection" && item.message.includes("factual")));
+
+  const ambiguous = validBundle();
+  ambiguous.graphPlan.execution_profile.selection_basis.risk_assessment = "ambiguous-or-changing";
+  assert(validateBundle(ambiguous).errors.some((item) => item.code === "profile" && item.message.includes("assurance")));
+
+  const missingValidator = validBundle();
+  missingValidator.graphPlan.nodes = missingValidator.graphPlan.nodes.filter((node) => node.node_type !== "validation");
+  missingValidator.tasks = missingValidator.tasks.filter((task) => task.agent_type_id !== "validator");
+  missingValidator.agentTypes.agent_types = missingValidator.agentTypes.agent_types.filter((type) => !type.validator);
+  missingValidator.graphPlan.edges = [];
+  missingValidator.graphPlan.terminal_outputs = ["build-result"];
+  missingValidator.artifactCatalog.artifacts = missingValidator.artifactCatalog.artifacts.filter((item) => item.producer.node_id === "build");
+  missingValidator.artifactCatalog.artifacts.find((item) => item.artifact_contract_id === "build-result").consumers = [];
+  assert(validateBundle(missingValidator).errors.some((item) => item.message.includes("validator")));
 });
 
 test("accepted validator runs require factual generated cases for every partition", () => {
@@ -759,7 +837,10 @@ test("work, integration, and validation launches all require exact zero-history 
     const bundle = validBundle();
     const nodeId = nodeType === "validation" ? "validate" : "build";
     bundle.graphPlan.nodes.find((item) => item.node_id === nodeId).node_type = nodeType;
-    if (nodeType === "integration") bundle.graphPlan.execution_profile.integration_strategy = "dedicated";
+    if (nodeType === "integration") {
+      bundle.graphPlan.execution_profile.integration_strategy = "dedicated";
+      bundle.graphPlan.execution_profile.selection_basis.independent_integration_failure_domain = true;
+    }
     const compiled = compileBundle(bundle);
     const approval = approved(bundle, compiled.hash);
     const artifacts = nodeType === "validation" ? validatorRuntime(compiled).artifacts : { artifacts: [] };
@@ -876,6 +957,19 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   assert.equal(handoff.launch_context.launch_receipt.host_launch_id, "host-cli-1");
   assert.equal(handoff.artifact_bindings[0].artifact_id, "build-artifact-v1");
   assert.equal(handoff.handoff_digest, computeValidatorHandoffDigest(handoff));
+
+  bundle.graphPlan.plan_hash = computePlanHash(bundle);
+  const pendingApproval = { ...approved(bundle, bundle.graphPlan.plan_hash), status: "awaiting_user_approval" };
+  delete pendingApproval.approved_by;
+  delete pendingApproval.approved_at;
+  await writeFile(path.join(directory, "graph-plan.json"), JSON.stringify(bundle.graphPlan));
+  await writeFile(path.join(directory, "approval.json"), JSON.stringify(pendingApproval));
+  const resolvedOutput = execFileSync(process.execPath, [cli, "resolve-approval", directory, "--reply", "批准", "--approved-by", "cli-user", "--approved-at", "2026-08-10T00:00:00Z"], { encoding: "utf8" });
+  const resolved = JSON.parse(resolvedOutput);
+  assert.equal(resolved.status, "approved");
+  assert.equal(resolved.plan_id, bundle.graphPlan.plan_id);
+  assert.equal(resolved.plan_version, bundle.graphPlan.plan_version);
+  assert.equal(resolved.plan_hash, bundle.graphPlan.plan_hash);
 });
 
 test("compile throws a structured ContractError", () => {

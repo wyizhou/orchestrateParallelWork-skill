@@ -32,12 +32,12 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 由顶层 Planner/Coordinator：
 
 1. 冻结目标、非目标、权威输入、约束、权限、写入范围、整体验收和终端产物。
-2. 选择执行档位并写入 `execution_profile`：低风险且不超过四个非验证 Node 使用 `lightweight`；一般复杂工作使用 `standard`；高风险工作使用 `assurance`。轻量模式使用单一 Validator、无专用 Integration Node，并让每个 Node 的测试和 lint 共用一个证据 Artifact；高风险模式至少使用分别聚焦 `conformance` 与 `boundary` 的两个 Validator。
+2. 由模型根据事实选择并写入恰好一种 `execution_profile`，不询问或让用户挑选档位；在 `selection_basis` 中记录 `selected_by: "model"`、任务规模、非验证 Node 数、信任边界数、风险是否稳定、真实 fan-in 和独立集成失效域。低风险小工作使用 `lightweight`；一般多单元工作使用 `standard`；高风险、多个信任边界或风险含糊/变化中的工作必须使用 `assurance`。轻量模式使用单一 Validator、无专用 Integration Node，并让每个 Node 的测试和 lint 共用一个证据 Artifact；标准模式只为真实 fan-in 或独立集成失效域增加 Integration；保障模式至少使用分别聚焦 `conformance` 与 `boundary` 的两个 Validator。三种档位都必须保留至少一个全新、独立、只读、事实型 Validator。
 3. 规划可复用的 Agent Type；必须包含只读、不可修复产物的 Validator 类型。Agent Type 只是无状态的能力、工具、权限和默认范围模板，不是 Agent 身份，不保存或传递会话历史、Node 状态或其他可变运行状态。
 4. 建立 DAG。Node 是最小可交付单元；Edge 绑定来源输出端口和目标输入端口，数据身份使用 Artifact Contract 而不是文件名。
 5. 为每个 Node 生成一个 Task Contract，并声明输入、输出、功能点、模块、边界维度、测试、lint、验收和失败策略。一个 Node 应只有一个独立重试/失效理由；紧密共享同一不变量的解析、规范化与聚合可以保留为共同基础，能独立交付的接口或写入面必须拆开。逐个功能点扫描数据类型、运算、状态、接口和资源边界，为每个实质风险类别建立 `boundary_dimensions`；聚合有限数值必须单独检查累加溢出/非有限结果，时间戳必须分别考虑日历合法性、受支持精度、相邻值、offset、顺序和 tie。每个维度声明事实型分区、最少样例数和取样策略；精度或排序维度必须使用相邻值或穷举已声明分区。
 6. 建立 Artifact Catalog；包含业务产物以及每个 Node 的测试和 lint 证据产物。轻量模式把同一 Node 的两道门合并到一个证据 Artifact；其他模式分开记录。没有实际 fan-in、跨模块集成或独立失效理由时不要创建 Integration Node。
-7. 计算串行、并行或串并行拓扑波次，并检查同波次写入与外部影响冲突。
+7. 在为 Coordinator 保留一个容量位后，按依赖、写入/外部影响冲突、Agent Type `max_instances` 和 Node ID 字典序计算容量感知的串行、并行或串并行波次。展示波次必须与可实际启动的波次一致。
 8. 从本 Skill 目录解析脚本路径，使用 `node <skill-dir>/scripts/graphctl.mjs validate <plan-directory>` 编译并验证完整契约目录。Schema、references 和 `graphctl` 输出是规划接口；除非工具自身失败，不要读取 `graph-core.mjs` 或 Dashboard 实现来推断合同。不要执行未通过编译的 Graph。
 
 V1 只允许 DAG。用新 attempt 表示重试，用新计划版本表示结构、范围或契约变化；不要用任意循环隐藏终止条件。
@@ -66,7 +66,7 @@ Graph 视图必须显示每个 Node 和 Edge；Edge 标出传递的 Artifact。�
 
 ## 4. Enforce approval and capacity
 
-只接受与当前 `plan_id`、`plan_version` 和规范化内容 hash 完全匹配的明确批准。角色、Node、Edge、Task、Artifact、范围、外部影响、验证例外或并发上限增加发生变化时，使旧批准失效、递增版本并重新展示。
+只接受与当前 `plan_id`、`plan_version` 和规范化内容 hash 完全匹配的明确批准。完整计划展示后，若且唯若当前只有一个不可变计划处于 `awaiting_user_approval`，用户的精确回复 `批准`（不做 trim、不接受标点、空白、同义词或其他话语）可解析到该计划；Coordinator 随即把解析出的 Plan ID、版本和 canonical hash 原样写入批准记录。没有候选、多个候选、身份/hash 已变、非等待状态、已拒绝/撤销/取代时一律失败关闭。角色、Node、Edge、Task、Artifact、范围、外部影响、验证例外或并发上限增加发生变化时，使旧批准失效、递增版本并重新展示。
 
 运行时容量降低只会缩小波次或转为串行；告知用户但不改变任务契约。每次调度计算：
 
@@ -74,7 +74,7 @@ Graph 视图必须显示每个 Node 和 Edge；Edge 标出传递的 Artifact。�
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-容量包含顶层 Planner/Coordinator、活动 Worker 和 Validator；Dashboard 进程不计入。未知容量不得按15推断：发现实际能力，无法验证时串行协调或报告限制。每次启动前还必须按 Agent Type 统计该类型当前 `active` 的 Agent Instance；达到 `max_instances` 时不得启动或进入 `active`，即使仍有全局容量。
+容量包含顶层 Planner/Coordinator、活动 Worker 和 Validator；Dashboard 进程不计入。未知容量不得按15推断：发现实际能力，无法验证时串行协调或报告限制。每次 scheduler tick 先把所有依赖和 Artifact 已满足的 Node 留在 `ready`，再按 Node ID 字典序只释放能装入剩余全局容量、Agent Type `max_instances` 且无范围/影响冲突的子集；溢出 Node 保持 `ready` 等待后续 tick。有效容量为1时没有可供全新独立 Node Agent 使用的槽位；由于每个档位都要求与 Coordinator 不同的 Validator，本版本失败关闭并禁止生成启动 envelope、启动 Agent 或声称 Coordinator-local/委派执行。每次启动前还必须按 Agent Type 统计该类型当前 `active` 的 Agent Instance；达到 `max_instances` 时不得启动或进入 `active`，即使仍有全局容量。
 
 ## 5. Execute approved nodes
 

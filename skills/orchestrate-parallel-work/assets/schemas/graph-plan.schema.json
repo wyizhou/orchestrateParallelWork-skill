@@ -13,12 +13,26 @@
     "goal_contract": { "type": "object" },
     "execution_profile": {
       "type": "object",
-      "required": ["mode", "risk_level", "integration_strategy", "evidence_strategy"],
+      "required": ["mode", "risk_level", "integration_strategy", "evidence_strategy", "selection_basis"],
       "properties": {
         "mode": { "enum": ["lightweight", "standard", "assurance"] },
         "risk_level": { "enum": ["low", "medium", "high"] },
         "integration_strategy": { "enum": ["inline", "dedicated"] },
-        "evidence_strategy": { "enum": ["combined", "separate"] }
+        "evidence_strategy": { "enum": ["combined", "separate"] },
+        "selection_basis": {
+          "type": "object",
+          "required": ["selected_by", "task_size", "non_validation_node_count", "trust_boundary_count", "risk_assessment", "genuine_fan_in", "independent_integration_failure_domain"],
+          "properties": {
+            "selected_by": { "const": "model" },
+            "task_size": { "enum": ["small", "multi-unit"] },
+            "non_validation_node_count": { "type": "integer", "minimum": 0 },
+            "trust_boundary_count": { "type": "integer", "minimum": 0 },
+            "risk_assessment": { "enum": ["stable", "ambiguous-or-changing"] },
+            "genuine_fan_in": { "type": "boolean" },
+            "independent_integration_failure_domain": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        }
       },
       "additionalProperties": false
     },

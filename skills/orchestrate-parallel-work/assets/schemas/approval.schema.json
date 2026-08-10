@@ -4,7 +4,7 @@
   "properties": {
     "schema_version": { "const": "1.1" }, "plan_id": { "type": "string", "minLength": 1 }, "plan_version": { "type": "integer", "minimum": 1 },
     "plan_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }, "status": { "enum": ["awaiting_user_approval", "approved", "rejected", "revision_requested", "revoked"] },
-    "approved_by": { "type": "string" }, "approved_at": { "type": "string", "format": "date-time" }, "approved_capacity": { "type": "integer", "minimum": 1, "maximum": 15 },
+    "approved_by": { "type": "string" }, "approved_at": { "type": "string", "format": "date-time" }, "approval_method": { "enum": ["exact-bare-token", "explicit-plan-identity"] }, "approval_token": { "const": "批准" }, "approved_capacity": { "type": "integer", "minimum": 1, "maximum": 15 },
     "approved_external_effects": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
     "approved_validation_exceptions": { "type": "array", "items": { "type": "object", "required": ["task_id", "gate", "reason"], "properties": { "task_id": { "type": "string" }, "gate": { "enum": ["test_gate", "lint_gate"] }, "reason": { "type": "string" } }, "additionalProperties": false } },
     "approved_agent_instance_reuse_exceptions": { "type": "array", "items": { "type": "object", "required": ["node_id", "from_attempt", "to_attempt", "agent_instance_id", "reason"], "properties": { "node_id": { "type": "string", "minLength": 1 }, "from_attempt": { "type": "integer", "minimum": 1 }, "to_attempt": { "type": "integer", "minimum": 2 }, "agent_instance_id": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }, "additionalProperties": false } }

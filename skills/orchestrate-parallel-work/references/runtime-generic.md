@@ -12,9 +12,9 @@ Read this reference immediately before creating an executor or Validator, choosi
 
 Prefer the parent runtime configuration when it can satisfy the unit contract. Override a model, effort, reasoning, tool, permission, or sandbox setting only when the current host explicitly supports that field, applicable policy allows it, and the override materially improves reliability or cost.
 
-When no safe override exists, inherit the parent. When delegation, concurrency, or isolation is unavailable, execute the unit serially under the coordinator or return a plan; never pretend that parallel work occurred.
+When no safe override exists, inherit the parent. When delegation, concurrency, or isolation is unavailable, return a plan or report the limitation; never impersonate a required fresh independent Node with the Coordinator or pretend that parallel work occurred.
 
-For every scheduler tick, set `effective_capacity = min(15, runtime_capacity, permission_capacity)`. Count the top-level Planner/Coordinator and every active Worker or Validator. Do not count the localhost Dashboard process. Treat an unknown limit as unverified rather than as 15; reduce or serialize until the actual limit is known. Separately count each Agent Type's concurrently `active` instances and refuse a launch or `active` transition that would exceed its approved `max_instances`.
+For every scheduler tick, set `effective_capacity = min(15, runtime_capacity, permission_capacity)`. Count the top-level Planner/Coordinator and every active Worker or Validator. Do not count the localhost Dashboard process. Reserve the Coordinator slot, enforce Agent Type limits and scope/effect conflicts, dispatch the Node-ID-lexical capacity-fitting subset, and leave overflow Nodes ready. Treat an unknown limit as unverified rather than as 15; reduce or serialize until the actual limit is known. Effective capacity one fails closed because no fresh Node Agent distinct from the Coordinator can launch. Separately count each Agent Type's concurrently `active` instances and refuse a launch or `active` transition that would exceed its approved `max_instances`.
 
 For every launch, record:
 

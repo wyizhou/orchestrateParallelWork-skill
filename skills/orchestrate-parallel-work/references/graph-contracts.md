@@ -47,15 +47,17 @@ Reject cycles, self-edges, unresolved references, incompatible ports, orphan Nod
 
 ## Compile Task and Artifact contracts
 
-Choose one approval-bound execution profile before compiling Nodes:
+The model chooses exactly one approval-bound execution profile from factual task and risk characteristics before compiling Nodes. Do not ask the user to select a profile. Record the model-owned facts in `execution_profile.selection_basis` (task size, non-validation Node count, trust-boundary count, risk stability, genuine fan-in, and independent integration failure domain):
+
+Current mutable or newly approved schema 1.1 plans require `selection_basis`. A pre-existing schema 1.1 record without it remains historical audit data only: increment the plan version, derive and add the facts, recompute the canonical hash, redisplay, and obtain new approval before execution. Do not silently retrofit or reapprove the old identity. Existing approval records remain readable because the exact-token audit fields are additive.
 
 | Mode | Use | Required trimming / assurance |
 | --- | --- | --- |
 | `lightweight` | Low-risk work with at most four non-validation Nodes | One Validator; inline integration; one combined test/lint evidence Artifact per Node |
-| `standard` | Ordinary multi-unit work | Dedicated integration only for actual fan-in or an independent integration failure domain; combined or separate evidence as declared |
+| `standard` | Ordinary low/medium-risk multi-unit work | Dedicated integration only for actual fan-in or an independent integration failure domain; combined or separate evidence as declared |
 | `assurance` | High-risk or multi-trust-boundary work | At least two Validator Nodes with separate `conformance` and `boundary` focuses |
 
-Do not use a heavier profile merely because capacity is available. Do not use `lightweight` to weaken either self-check gate: it only combines their evidence container and removes unnecessary Integration Nodes or intermediate Artifacts.
+Do not use a heavier profile merely because capacity is available. Ambiguous or changing risk selects `assurance` until the facts are stable. Do not use `lightweight` to weaken either self-check gate: it only combines their evidence container and removes unnecessary Integration Nodes or intermediate Artifacts. Every profile retains at least one fresh, zero-history, read-only fact-only Validator distinct from every Coordinator, implementer, producer, and other Node; assurance uses distinct conformance and boundary Validators.
 
 Every non-Validator Task freezes feature points, modules, authoritative inputs, owned and forbidden scopes, allowed external effects, constraints, completion criteria, output contracts, both delivery gates, and one or more `boundary_dimensions`. A dimension declares its factual subject, category, named partitions, minimum generated case count, and sampling strategy. Precision and ordering require `adjacent-pair` or `exhaustive-declared` sampling so a broad label such as “timestamp ordering” cannot stand in for sub-millisecond or adjacent-value coverage.
 
@@ -77,7 +79,7 @@ Any material content change increments `plan_version`, changes the hash, invalid
 
 ## Schedule deterministically
 
-Compute lexical-tie-broken topological waves. A Node is ready only when the exact plan is approved, every predecessor is accepted, every required input Artifact version/digest is accepted, its scopes do not conflict with active Nodes, and capacity exists.
+Compute lexical-tie-broken, capacity-aware topological waves. Reserve one slot for the Coordinator, then bound each wave by remaining global capacity, Agent Type `max_instances`, dependencies, and write/effect conflicts. A Node is dependency-ready only when the exact plan is approved, every predecessor is accepted, and every required input Artifact version/digest is accepted. Keep every such overflow Node in `ready`; on each scheduler tick return only the deterministic capacity-fitting conflict-free subset for dispatch.
 
 Use:
 
@@ -85,4 +87,4 @@ Use:
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-Count the Planner/Coordinator, Workers, and Validators; do not count the Dashboard. At every launch and `active` transition, also count concurrently active Agent Instances by `agent_type_id` and reject the transition when it would exceed that type's approved `max_instances`. If effective capacity is one, coordinate serially without delegated Workers. Never claim parallelism that did not occur.
+Count the Planner/Coordinator, Workers, and Validators; do not count the Dashboard. At every launch and `active` transition, also count concurrently active Agent Instances by `agent_type_id` and reject the transition when it would exceed that type's approved `max_instances`. Effective capacity one has no delegated Agent slot; because every profile requires a Validator distinct from the Coordinator, fail closed before producing a launch envelope or claiming Coordinator-local/delegated execution. Never claim parallelism that did not occur.

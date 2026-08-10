@@ -17,7 +17,7 @@
 flowchart LR
   Goal[输入目标] --> Plan[Planner 编译 Graph]
   Plan --> Approve{用户批准<br/>Plan ID + Version + Hash}
-  Approve -->|批准| Ready[按依赖释放 Ready Nodes]
+  Approve -->|精确回复：批准| Ready[按容量释放 Ready 子集]
   Ready --> Parallel[串行 / 并行 / 串并行执行]
   Parallel --> Artifacts[注册不可变 Artifacts]
   Artifacts --> Validate[事实型独立验证]
@@ -25,9 +25,9 @@ flowchart LR
 ```
 
 - **依赖决定并行**：只有输入稳定、写入面互不冲突的 Node 才会同时运行。
-- **批准绑定内容**：Graph、Task、Artifact、范围或验证契约变化都会产生新 hash，并使旧批准失效；批准前状态为 `awaiting_user_approval`。
-- **动态容量**：`effective_capacity = min(15, 平台实际容量, 当前权限容量)`，并在运行时按类型强制执行 `max_instances`。
-- **按风险选择档位**：低风险小图使用轻量模式，一般复杂任务使用标准模式，高风险任务使用双 Validator 高保障模式。
+- **批准绑定内容**：Graph、Task、Artifact、范围或验证契约变化都会产生新 hash，并使旧批准失效；批准前状态为 `awaiting_user_approval`。只有唯一当前不可变计划等待批准时，精确回复 `批准` 才会解析到并记录该 Plan ID、版本与 hash；空白、同义词、歧义和陈旧状态都失败关闭。
+- **动态容量**：`effective_capacity = min(15, 平台实际容量, 当前权限容量)`，Coordinator 占一个位置；展示波次与实际 dispatch 同时受依赖、范围/影响冲突、类型 `max_instances` 和字典序约束，溢出 Node 保持 ready。容量为1时因无法启动独立 Validator 而失败关闭。
+- **模型按风险选择三档之一**：模型把选择事实写入批准绑定的 `selection_basis`；低风险小图使用轻量模式，一般复杂任务使用标准模式，高风险、多信任边界或风险含糊/变化中使用双 Validator 保障模式，不把档位选择交给用户。
 - **可编译的边界覆盖**：精度、排序、溢出等风险必须拆成具名分区和最低样例数；Validator 必须留下实际生成样例和 observed evidence。
 - **全角色上下文隔离**：Agent Type 只是无状态模板；每个 Node 都以新的 Agent Instance、`fork_turns: "none"` 和零继承历史启动，不同 Node 永不复用实例。每次启动都有 digest 绑定的 envelope 与真实宿主 receipt，只接收任务本地事实 handoff；重试默认新实例，复用必须是批准绑定的同 Node 例外。Validator 继续使用更窄的事实白名单。
 - **可恢复、可审计**：Artifact 版本、digest、Node attempt、批准记录和事件流共同保存完整血缘。

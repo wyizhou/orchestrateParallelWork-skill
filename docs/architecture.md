@@ -51,15 +51,15 @@ Graph 是有向无环图：
 
 ### 执行档位
 
-`execution_profile` 是批准内容的一部分：
+`execution_profile` 是批准内容的一部分。模型从任务规模、风险稳定性、非验证 Node 数、信任边界、真实 fan-in 和独立集成失效域选择档位，并把事实写入 `selection_basis`；系统不把档位选择交给用户：
 
 | 档位 | 适用范围 | 约束 |
 | --- | --- | --- |
 | `lightweight` | 低风险、最多四个非验证 Node | 单 Validator、内联集成、每个 Node 合并测试/lint 证据 |
-| `standard` | 一般复杂任务 | 根据实际 fan-in 决定是否创建 Integration Node |
-| `assurance` | 高风险或多个信任边界 | 至少两个独立 Validator，分别关注合同一致性与边界探测 |
+| `standard` | 一般低/中风险多单元任务 | 仅根据真实 fan-in 或独立集成失效域创建 Integration Node |
+| `assurance` | 高风险、多个信任边界或风险含糊/变化中 | 至少两个独立 Validator，分别关注合同一致性与边界探测 |
 
-轻量档位只减少控制面开销，不会取消测试或 lint 门。
+轻量档位只减少控制面开销，不会取消测试或 lint 门。三种档位都始终保留至少一个与 Coordinator、实现者、Artifact 生产者和其他 Node 不同的全新零历史只读 Validator。
 
 ### Task
 
@@ -84,7 +84,7 @@ Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版
 
 ## 4. 批准与调度
 
-规范化 hash 覆盖 Graph、Agent Types、Tasks、Artifact Catalog、范围、外部影响和验证例外。只有用户明确批准完全匹配的 Plan ID、版本和 hash，调度器才能释放 Node。
+规范化 hash 覆盖 Graph、Agent Types、Tasks、Artifact Catalog、范围、外部影响和验证例外。只有一个当前不可变计划处于 `awaiting_user_approval` 时，用户的精确回复 `批准` 才会解析为批准；记录保留匹配的 Plan ID、版本和 canonical hash。任何空白、标点、同义词、多个候选、陈旧 hash/version 或非等待状态都失败关闭。
 
 每次调度计算：
 
@@ -92,7 +92,7 @@ Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版
 effective_capacity = min(15, runtime_capacity, permission_capacity)
 ```
 
-容量包含 Coordinator、Worker 和 Validator，不包含 Dashboard。Node 只有在全部前置 Node 与所需 Artifact 已接受、写入面无冲突且容量可用时才进入 `ready`。启动和进入 `active` 前还按 `agent_type_id` 统计并发活动实例；超过该类型批准的 `max_instances` 时调度器拒绝转换。
+容量包含 Coordinator、Worker 和 Validator，不包含 Dashboard，并为 Coordinator 保留一个位置。编译器展示的波次和运行时 dispatch 都由依赖、写入/影响冲突、剩余全局容量、`agent_type_id.max_instances` 与 Node ID 字典序共同决定。依赖和 Artifact 已满足但本 tick 装不下的 Node 保持 `ready`；启动器只接收确定性的容量适配子集。有效容量为1时没有独立 Node Agent 的位置，而每个档位都要求独立 Validator，因此编译/启动失败关闭，不声称 Coordinator-local 或委派执行。
 
 ## 5. 交付与独立验证
 

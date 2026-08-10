@@ -2,6 +2,8 @@
 
 Read this reference when selecting `execution_profile` or when the first Graph compile fails because profile, evidence, or boundary fields are incomplete. These are contract fragments, not fixed plan templates; derive Nodes and partitions from the actual goal.
 
+The model selects among exactly these three profiles and records factual `selection_basis`; never present profile choice to the user. The counts and booleans below are illustrative and must be recomputed from the actual Graph.
+
 ## Contents
 
 - [Lightweight](#lightweight)
@@ -21,7 +23,16 @@ Use only for low-risk work with no more than four non-validation Nodes:
     "mode": "lightweight",
     "risk_level": "low",
     "integration_strategy": "inline",
-    "evidence_strategy": "combined"
+    "evidence_strategy": "combined",
+    "selection_basis": {
+      "selected_by": "model",
+      "task_size": "small",
+      "non_validation_node_count": 2,
+      "trust_boundary_count": 1,
+      "risk_assessment": "stable",
+      "genuine_fan_in": false,
+      "independent_integration_failure_domain": false
+    }
   }
 }
 ```
@@ -64,7 +75,16 @@ Use for ordinary multi-unit work:
     "mode": "standard",
     "risk_level": "medium",
     "integration_strategy": "dedicated",
-    "evidence_strategy": "separate"
+    "evidence_strategy": "separate",
+    "selection_basis": {
+      "selected_by": "model",
+      "task_size": "multi-unit",
+      "non_validation_node_count": 5,
+      "trust_boundary_count": 1,
+      "risk_assessment": "stable",
+      "genuine_fan_in": true,
+      "independent_integration_failure_domain": false
+    }
   }
 }
 ```
@@ -82,7 +102,16 @@ Use for high-risk work or multiple trust boundaries:
     "mode": "assurance",
     "risk_level": "high",
     "integration_strategy": "dedicated",
-    "evidence_strategy": "separate"
+    "evidence_strategy": "separate",
+    "selection_basis": {
+      "selected_by": "model",
+      "task_size": "multi-unit",
+      "non_validation_node_count": 4,
+      "trust_boundary_count": 2,
+      "risk_assessment": "stable",
+      "genuine_fan_in": true,
+      "independent_integration_failure_domain": false
+    }
   }
 }
 ```
