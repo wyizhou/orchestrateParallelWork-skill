@@ -123,9 +123,6 @@ export function stableStringify(value) {
 
 function contractProjection(bundle) {
   const plan = structuredClone(bundle.graphPlan ?? {});
-  if (Array.isArray(plan.nodes)) plan.nodes = plan.nodes.map((node) => {
-    try { return { ...node, retry_policy: normalizeRetryPolicy(node.retry_policy) }; } catch { return node; }
-  });
   delete plan.plan_hash;
   delete plan.status;
   delete plan.summary;

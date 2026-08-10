@@ -370,12 +370,19 @@ test("canonical hash ignores lifecycle and derived fields but covers contracts",
   assert.notEqual(computePlanHash(bundle), hash);
 });
 
-test("omitted retry policy canonicalizes to the typed approval-bound defaults", () => {
+test("legacy omitted retry policy preserves its hash while runtime compilation applies typed defaults", () => {
   const omitted=validBundle(),explicit=validBundle();
   explicit.graphPlan.nodes.forEach((node)=>{node.retry_policy={max_attempts:3,consecutive_equivalent_failure_limit:2};});
-  assert.equal(computePlanHash(omitted),computePlanHash(explicit));
+  assert.notEqual(computePlanHash(omitted),computePlanHash(explicit));
   const compiled=compileBundle(omitted);
   assert.deepEqual(compiled.bundle.graphPlan.nodes[0].retry_policy,{max_attempts:3,consecutive_equivalent_failure_limit:2});
+});
+
+test("explicit retry policies remain hash-bound", () => {
+  const original=validBundle(),changed=validBundle();
+  original.graphPlan.nodes[0].retry_policy={max_attempts:3,consecutive_equivalent_failure_limit:2};
+  changed.graphPlan.nodes[0].retry_policy={max_attempts:4,consecutive_equivalent_failure_limit:2};
+  assert.notEqual(computePlanHash(original),computePlanHash(changed));
 });
 
 test("exact approval is mandatory before nodes become ready", () => {
@@ -1103,6 +1110,9 @@ test("task-local handoff is deterministic and rejects unrelated Coordinator or N
 
 test("CLI validates a file-backed plan and emits deterministic JSON", async () => {
   const bundle = validBundle();
+  const legacyHash = "sha256:ddf5e856f3a05bbd5f9cd691f6bf2f3b8015b075615b5f5ed46f4d62ec7bcb07";
+  assert.equal(computePlanHash(bundle), legacyHash);
+  bundle.graphPlan.plan_hash = legacyHash;
   const directory = await mkdtemp(path.join(tmpdir(), "graph-contract-cli-"));
   await mkdir(path.join(directory, "tasks"));
   await mkdir(path.join(directory, "artifacts"));
@@ -1116,7 +1126,14 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   const output = execFileSync(process.execPath, [cli, "validate", directory, "--json"], { encoding: "utf8" });
   const parsed = JSON.parse(output);
   assert.equal(parsed.valid, true);
+  assert.equal(parsed.plan_hash, legacyHash);
   assert.equal(parsed.summary.node_count, 2);
+  const legacyArtifactFile = path.join(directory, "legacy-artifact-registry.json");
+  const legacyNodeRunFile = path.join(directory, "legacy-node-runs.json");
+  await writeFile(legacyArtifactFile, JSON.stringify({ schema_version: "1.1", execution_run_id: "plan-test-v1", artifacts: [] }));
+  await writeFile(legacyNodeRunFile, JSON.stringify({ schema_version: "1.1", execution_run_id: "plan-test-v1", coordinator_agent_instance_id: "coordinator", entries: [] }));
+  const legacyState = JSON.parse(execFileSync(process.execPath, [cli, "check-state", directory, "--artifact-registry", legacyArtifactFile, "--node-run-registry", legacyNodeRunFile, "--json"], { encoding: "utf8" }));
+  assert.deepEqual(legacyState, { valid: true, errors: [] });
   const runtime = validatorRuntime(compileBundle(bundle));
   const artifactFile = path.join(directory, "artifact-registry.json");
   await writeFile(artifactFile, JSON.stringify(runtime.artifacts));

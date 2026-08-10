@@ -40,7 +40,7 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 7. 在为 Coordinator 保留一个容量位后，按依赖、写入/外部影响冲突、Agent Type `max_instances` 和 Node ID 字典序计算容量感知的串行、并行或串并行波次。展示波次必须与可实际启动的波次一致。
 8. 从本 Skill 目录解析脚本路径，使用 `node <skill-dir>/scripts/graphctl.mjs validate <plan-directory>` 编译并验证完整契约目录。Schema、references 和 `graphctl` 输出是规划接口；除非工具自身失败，不要读取 `graph-core.mjs` 或 Dashboard 实现来推断合同。不要执行未通过编译的 Graph。
 
-V1 只允许 DAG。每个 Node 的 `retry_policy` 进入计划 hash；省略时规范化为 `max_attempts: 3`、`consecutive_equivalent_failure_limit: 2`。用新 attempt 表示重试，用新计划版本表示结构、范围或契约变化；不要用任意循环隐藏终止条件。
+V1 只允许 DAG。显式声明的 `retry_policy` 进入计划 hash；历史计划省略该字段时保持原合同 hash，运行时仍规范化为 `max_attempts: 3`、`consecutive_equivalent_failure_limit: 2`并强制执行。用新 attempt 表示重试，用新计划版本表示结构、范围或契约变化；不要用任意循环隐藏终止条件。
 
 ## 3. Materialize and show the control plane
 
