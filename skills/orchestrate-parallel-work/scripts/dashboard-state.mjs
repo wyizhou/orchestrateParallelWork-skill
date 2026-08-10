@@ -182,7 +182,23 @@ export async function loadSnapshot(runDir) {
   const registry = arrayValue(registryRaw, "artifacts", "entries");
   const evidenceContractIds = new Set(artifactContracts.filter((item) => item.purpose === "evidence").map((item) => idOf(item, "artifact_contract_id", "id")));
   const acceptedRegistry = registry.filter((item) => ["accepted", "available", "integrated"].includes(item.status ?? "accepted"));
-  const nodeRuns = arrayValue(nodeRunsRaw, "entries", "node_runs", "runs");
+  const nodeRuns = arrayValue(nodeRunsRaw, "entries", "node_runs", "runs").map((item) => {
+    const handoff = item.validator_handoff;
+    const receipt = handoff?.launch_context?.launch_receipt;
+    return {
+      ...item,
+      ...(handoff ? { validator_audit: {
+        validator_handoff: handoff,
+        context_mode: handoff.context_mode,
+        launch_context: handoff.launch_context,
+        fork_turns: receipt?.fork_turns,
+        inherited_turn_count: receipt?.inherited_turn_count,
+        handoff_digest: handoff.handoff_digest,
+        artifact_bindings: handoff.artifact_bindings,
+        coverage_gaps: Array.isArray(item.coverage_gaps) ? item.coverage_gaps : null,
+      } } : {}),
+    };
+  });
   const runsByNode = new Map(nodeRuns.map((item) => [idOf(item, "node_id", "task_id", "id"), item]));
   const normalizedNodes = nodes.map((node) => {
     const runRecord = runsByNode.get(idOf(node, "id", "node_id")) ?? {};
@@ -240,6 +256,7 @@ export async function loadSnapshot(runDir) {
     artifact_contracts: artifactContracts,
     artifact_registry: registry,
     artifacts: artifactPayloads,
+    node_runs_raw: nodeRunsRaw,
     node_runs: nodeRuns,
     events,
     issues: graphIssues(normalizedNodes, normalizedEdges),

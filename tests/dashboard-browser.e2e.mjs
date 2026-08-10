@@ -42,6 +42,7 @@ async function fixture() {
     {node_run_id:"run-api-a2",node_id:"api",attempt:2,agent_instance_id:"agent-developer-1",agent_type_id:"developer",status:"active",input_artifacts:[{artifact_id:"research-report-v1",artifact_version:1}],output_artifacts:[],self_checks:[passed[0]]},
     {node_run_id:"run-ui-a1",node_id:"ui",attempt:1,agent_instance_id:"agent-developer-2",agent_type_id:"developer",status:"active",input_artifacts:[{artifact_id:"research-report-v1",artifact_version:1}],output_artifacts:[],self_checks:[passed[1]]},
     {node_run_id:"run-integrate-a0",node_id:"integrate",attempt:0,agent_instance_id:"agent-integrator-1",agent_type_id:"integrator",status:"blocked",input_artifacts:[],output_artifacts:[],self_checks:[]},
+    {node_run_id:"run-validate-a1",node_id:"validate",attempt:1,agent_instance_id:"agent-validator-1",agent_type_id:"validator",status:"ready",input_artifacts:[{artifact_contract_id:"final-bundle",artifact_id:"final-bundle-v7",artifact_version:7,digest:`sha256:${"c".repeat(64)}`}],output_artifacts:[],self_checks:[],validator_status:"pending",coverage_gaps:["resource-limit partition pending"],validator_handoff:{schema_version:"1.1",validation_id:"validate-browser",node_id:"validate",context_mode:"fresh",validator_agent_instance_id:"agent-validator-1",coordinator_agent_instance_id:"agent-coordinator-1",source_contract:{plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`},launch_context:{launch_envelope:{schema_version:"1.1",runtime:"codex",node_id:"validate",validation_id:"validate-browser",validator_agent_instance_id:"agent-validator-1",context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,source_contract:{plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`},envelope_digest:`sha256:${"e".repeat(64)}`},launch_receipt:{schema_version:"1.1",runtime:"codex",node_id:"validate",validator_agent_instance_id:"agent-validator-1",context_mode:"fresh",fork_turns:"none",inherited_turn_count:0,host_launch_id:"host-validator-launch-1",host_receipt_ref:"host-receipt://validator/1",receipt_source:"codex-host-launch-result",recorded_by_coordinator_agent_instance_id:"agent-coordinator-1",launch_envelope_digest:`sha256:${"e".repeat(64)}`,receipt_digest:`sha256:${"f".repeat(64)}`}},feature_points:[],modules:[],authoritative_input_refs:[],artifact_bindings:[{artifact_contract_id:"final-bundle",artifact_id:"final-bundle-v7",artifact_version:7,digest:`sha256:${"c".repeat(64)}`}],verification_steps:["Run suite"],boundary_checks:[],handoff_digest:`sha256:${"d".repeat(64)}`}},
   ] });
   await json("approval.json", { status:"approved",plan_id:"browser-plan",plan_version:1,plan_hash:`sha256:${"b".repeat(64)}`,approved_capacity:6,approved_external_effects:[],approved_validation_exceptions:[] });
   await json("run.json", { execution_run_id:"browser-run",platform_capacity:8,permission_capacity:6 });
@@ -142,6 +143,21 @@ try {
   await page.getByText("Artifact 检查器",{exact:true}).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("button",{name:/运行 \/ Agent/}).click();
+  await page.getByLabel("搜索运行记录").fill("agent-validator-1");
+  assert.equal(await page.locator("#run-table tbody tr[data-id]").count(),1);
+  await page.locator("#run-table tbody tr[data-id]").click();
+  const validatorDrawer=page.getByRole("dialog");
+  await validatorDrawer.getByText("validator_handoff",{exact:true}).waitFor();
+  assert.match(await validatorDrawer.textContent(),/validate-browser/);
+  assert.match(await validatorDrawer.textContent(),/context_modefresh/);
+  assert.match(await validatorDrawer.textContent(),/fork_turnsnone/);
+  assert.match(await validatorDrawer.textContent(),/inherited_turn_count0/);
+  assert.match(await validatorDrawer.textContent(),/host-validator-launch-1/);
+  assert.match(await validatorDrawer.textContent(),new RegExp(`sha256:${"d".repeat(64)}`));
+  assert.match(await validatorDrawer.textContent(),/final-bundle-v7/);
+  assert.match(await validatorDrawer.textContent(),/"artifact_version":7/);
+  assert.match(await validatorDrawer.textContent(),/resource-limit partition pending/);
+  await page.keyboard.press("Escape");
   await page.getByLabel("搜索运行记录").fill("agent-developer-1");
   assert.equal(await page.locator("#run-table tbody tr[data-id]").count(),1);
   await page.getByLabel("搜索运行记录").fill("");

@@ -24,6 +24,7 @@ Generate the first-pass Validator handoff deterministically from approved factua
 
 - `schema_version`, `validation_id`, `node_id`, and `context_mode: "fresh"`;
 - `validator_agent_instance_id` and `coordinator_agent_instance_id` provenance;
+- a canonical `launch_context` containing the pre-launch envelope and the actual host launch receipt, including zero-inherited-context evidence, host receipt reference, Coordinator recorder identity, and their canonical digests;
 - `source_contract` containing the exact approved `plan_id`, `plan_version`, and `plan_hash`;
 - feature point IDs and factual expected behavior;
 - module names and paths;
@@ -37,7 +38,7 @@ Reject missing manifest fields and extra prose or fields containing implementati
 
 The Validator must use a new `agent_instance_id` that has not acted as Coordinator, any non-validation Agent, producer of an Artifact under test, or Validator for a distinct validation Node in the execution run. Retries of the same validation Node may reuse its Agent instance when the retry remains fact-only and read-only; a different validation Node always requires a distinct Agent instance. It defaults to read-only, cannot delegate, and cannot fix the deliverable.
 
-Canonicalize the complete manifest with the runtime's declared deterministic serialization and calculate its SHA-256 `handoff_digest` before launch. Resolve every `artifact_bindings` entry against the accepted Artifact Registry and copy the same contract ID, Artifact ID, version, and digest into the validation Node's `input_artifacts`. A missing, stale, or mismatched binding blocks launch. The stored `validator_handoff` is the audit evidence for context mode, handoff digest, exact bindings, source plan, and both Agent identities. Missing audit evidence, inherited history, a non-fresh identity, or a manifest/digest mismatch prevents `active`, `accepted`, and `integrated` status.
+Create the deterministic launch envelope before asking the host to launch the Validator. The repository does not invoke or impersonate the host launch tool. After the actual host launch, the Coordinator records the host result as a receipt and binds it to the exact envelope digest. Only then canonicalize the complete manifest and calculate its SHA-256 `handoff_digest`; the digest covers `launch_context`, including both envelope and receipt. Resolve every `artifact_bindings` entry against the accepted Artifact Registry and copy the same contract ID, Artifact ID, version, and digest into the validation Node's `input_artifacts`. A missing, stale, or mismatched binding blocks activation. The stored `validator_handoff` is the audit evidence for context mode, launch provenance, handoff digest, exact bindings, source plan, and both Agent identities. Missing launch evidence, inherited history, a non-fresh identity, or a manifest/digest mismatch prevents `active`, `accepted`, and `integrated` status.
 
 ## Require conformance and boundary validation
 

@@ -61,6 +61,8 @@ Every non-Validator Task freezes feature points, modules, authoritative inputs, 
 
 Validator Tasks additionally freeze conformance steps and factual boundary checks. Each check references an upstream dimension as `<task_id>:<dimension_id>` and must cover the same category, every declared partition, and at least the declared minimum case count. Overlapping same-wave write or external-effect scopes require a dependency or plan rejection.
 
+Every current Validator Node Run stores `validator_handoff.launch_context` with a deterministic pre-launch envelope and an actual host receipt bound to that envelope. The complete handoff digest covers this context evidence. Historical runs without the current evidence remain audit history but cannot satisfy a new activation or acceptance check.
+
 The Artifact Catalog declares planned business outputs and validation evidence. Every contract has exactly one producer. A zero-consumer Artifact must be a declared terminal output or evidence output. Report total contracts together with separate delivery/evidence counts; before approval, actual Artifact count is zero. In lightweight mode, both gate contracts reference the same evidence output; do not create separate empty wrappers. Do not create an intermediate business Artifact unless an Edge, terminal delivery, recovery boundary, or audit requirement consumes it.
 
 Runtime Artifact versions are immutable. Record the producer Node/run/attempt/Agent, relative URI, file list, digest, status, timestamps, and validation evidence. A retry creates a new version. A changed accepted input version/digest makes transitive dependent results stale.

@@ -43,7 +43,7 @@ Only inspect control-plane files within the selected run directory. Display exte
 
 ## Interpret the UI
 
-The responsive dark console provides dedicated Graph, Tasks, Artifacts, Runs / Agents, and Events views. The Graph view shows summary counts, capacity, approval, phase, and topological waves. Selecting a Node shows its Task, Agent assignment, inputs/outputs, attempts, test/lint evidence, and Validator status. Selecting an Edge shows its Artifact Contract, versions, producer, consumers, and delivery state. Task, Artifact, and Run rows open independent structured inspectors; Events remain a factual, newest-first stream.
+The responsive dark console provides dedicated Graph, Tasks, Artifacts, Runs / Agents, and Events views. The Graph view shows summary counts, capacity, approval, phase, and topological waves. Selecting a Node shows its Task, Agent assignment, inputs/outputs, attempts, test/lint evidence, and Validator status. Selecting an Edge shows its Artifact Contract, versions, producer, consumers, and delivery state. A Validator Run inspector explicitly shows `validator_handoff`, `context_mode`, launch runtime and receipt provenance, inherited-context/fork evidence, `handoff_digest`, exact Artifact bindings, and `coverage_gaps`; raw JSON remains available as secondary evidence. Task, Artifact, and Run rows open independent structured inspectors; Events remain a factual, newest-first stream.
 
 User-facing navigation, state, filters, notices, and inspector labels use Chinese as the primary language while protocol entities such as Node, Edge, Task, Artifact, Agent Instance, IDs, paths, and raw JSON retain their canonical names. A bundled Noto Sans SC subset keeps the Chinese control surface readable when the client system has no CJK font.
 

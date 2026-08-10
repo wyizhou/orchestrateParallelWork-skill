@@ -90,6 +90,26 @@ export function computeValidatorHandoffDigest(handoff) {
   return `sha256:${createHash("sha256").update(stableStringify(validatorHandoffProjection(handoff))).digest("hex")}`;
 }
 
+function launchEnvelopeProjection(envelope) {
+  const projection = structuredClone(envelope ?? {});
+  delete projection.envelope_digest;
+  return projection;
+}
+
+export function computeValidatorLaunchEnvelopeDigest(envelope) {
+  return `sha256:${createHash("sha256").update(stableStringify(launchEnvelopeProjection(envelope))).digest("hex")}`;
+}
+
+function launchReceiptProjection(receipt) {
+  const projection = structuredClone(receipt ?? {});
+  delete projection.receipt_digest;
+  return projection;
+}
+
+export function computeValidatorLaunchReceiptDigest(receipt) {
+  return `sha256:${createHash("sha256").update(stableStringify(launchReceiptProjection(receipt))).digest("hex")}`;
+}
+
 function biasedValidatorText(value) {
   if (typeof value === "string") return BIASED_VALIDATOR_TEXT.some((pattern) => pattern.test(value));
   if (Array.isArray(value)) return value.some(biasedValidatorText);
@@ -486,6 +506,47 @@ function validatorNodeAndTask(compiled, nodeId) {
   return { node, task };
 }
 
+function deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId) {
+  const { task } = validatorNodeAndTask(compiled, nodeId);
+  if (!isNonEmpty(validatorAgentInstanceId)) throw new Error("validator agent instance id is required");
+  const envelope = {
+    schema_version: SCHEMA_VERSION,
+    runtime: "codex",
+    node_id: nodeId,
+    validation_id: task.validation_brief.validation_id,
+    validator_agent_instance_id: validatorAgentInstanceId,
+    context_mode: "fresh",
+    fork_turns: "none",
+    inherited_turn_count: 0,
+    source_contract: {
+      plan_id: compiled.bundle.graphPlan.plan_id,
+      plan_version: compiled.bundle.graphPlan.plan_version,
+      plan_hash: compiled.hash,
+    },
+  };
+  envelope.envelope_digest = computeValidatorLaunchEnvelopeDigest(envelope);
+  return envelope;
+}
+
+export function createValidatorLaunchEnvelope(compiled, nodeId, options = {}) {
+  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
+  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating a validator launch envelope");
+  return deriveValidatorLaunchEnvelope(compiled, nodeId, options.validatorAgentInstanceId);
+}
+
+function validateValidatorLaunchReceipt(envelope, receipt, coordinatorAgentInstanceId) {
+  const allowed = new Set(["schema_version", "runtime", "node_id", "validator_agent_instance_id", "context_mode", "fork_turns", "inherited_turn_count", "host_launch_id", "host_receipt_ref", "receipt_source", "recorded_by_coordinator_agent_instance_id", "launch_envelope_digest", "receipt_digest"]);
+  if (!isObject(receipt)) throw new Error("Codex validator launch receipt is required after the actual host launch");
+  for (const key of Object.keys(receipt)) if (!allowed.has(key)) throw new Error(`Codex validator launch receipt contains unsupported field ${key}`);
+  if (receipt.schema_version !== SCHEMA_VERSION || receipt.runtime !== "codex") throw new Error("Codex validator launch receipt must identify schema 1.1 and runtime codex");
+  if (receipt.node_id !== envelope.node_id || receipt.validator_agent_instance_id !== envelope.validator_agent_instance_id) throw new Error("Codex validator launch receipt must match the requested Node and Agent instance");
+  if (receipt.context_mode !== "fresh" || receipt.fork_turns !== "none" || receipt.inherited_turn_count !== 0) throw new Error("Codex validator launch receipt must prove context_mode fresh, fork_turns none, and zero inherited turns");
+  if (!isNonEmpty(receipt.host_launch_id) || !isNonEmpty(receipt.host_receipt_ref) || receipt.receipt_source !== "codex-host-launch-result") throw new Error("Codex validator launch receipt must reference the actual Codex host launch result");
+  if (receipt.recorded_by_coordinator_agent_instance_id !== coordinatorAgentInstanceId) throw new Error("Codex validator launch receipt must identify the handoff Coordinator as recorder");
+  if (receipt.launch_envelope_digest !== envelope.envelope_digest) throw new Error("Codex validator launch receipt must bind the exact launch envelope digest");
+  if (!SHA256_PATTERN.test(receipt.receipt_digest) || receipt.receipt_digest !== computeValidatorLaunchReceiptDigest(receipt)) throw new Error("Codex validator launch receipt digest must match its canonical content");
+}
+
 function acceptedArtifactBindings(task, artifactRegistry) {
   return list(task.validation_brief.artifact_refs).slice().sort().map((artifactContractId) => {
     const matches = list(artifactRegistry?.artifacts).filter((artifact) => artifact.artifact_contract_id === artifactContractId && artifact.status === "accepted");
@@ -506,10 +567,13 @@ function acceptedArtifactBindings(task, artifactRegistry) {
 function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
   validatorAgentInstanceId,
   coordinatorAgentInstanceId,
+  launchReceipt,
 } = {}) {
   const { task } = validatorNodeAndTask(compiled, nodeId);
   if (!isNonEmpty(validatorAgentInstanceId) || !isNonEmpty(coordinatorAgentInstanceId)) throw new Error("validator and coordinator agent instance ids are required");
   const brief = task.validation_brief;
+  const launchEnvelope = deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceId);
+  validateValidatorLaunchReceipt(launchEnvelope, launchReceipt, coordinatorAgentInstanceId);
   const handoff = {
     schema_version: SCHEMA_VERSION,
     validation_id: brief.validation_id,
@@ -521,6 +585,10 @@ function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
       plan_id: compiled.bundle.graphPlan.plan_id,
       plan_version: compiled.bundle.graphPlan.plan_version,
       plan_hash: compiled.hash,
+    },
+    launch_context: {
+      launch_envelope: launchEnvelope,
+      launch_receipt: structuredClone(launchReceipt),
     },
     feature_points: structuredClone(brief.feature_points),
     modules: structuredClone(brief.modules),
@@ -616,7 +684,7 @@ export function markReadyNodes(compiled, state, approval, artifactRegistry = { a
   return ready;
 }
 
-export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId, artifactRegistry = { artifacts: [] }) {
+export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId, artifactRegistry = { artifacts: [] }, launchReceipt = null) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
   if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("matching plan approval is required before activation");
   if (state.nodes?.[nodeId]?.status !== "ready") throw new Error(`${nodeId} is not ready`);
@@ -648,6 +716,7 @@ export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId,
   const validatorHandoff = node.node_type === "validation" ? createValidatorHandoff(compiled, nodeId, artifactRegistry, {
     validatorAgentInstanceId: agentInstanceId,
     coordinatorAgentInstanceId: coordinator,
+    launchReceipt,
     approval,
   }) : null;
   const active = new Set(list(nodeRunRegistry.entries).filter((run) => run.status === "active").map((run) => run.agent_instance_id));
@@ -754,6 +823,7 @@ function validateValidatorHandoff(compiled, node, run, artifactRegistry, coordin
     expected = deriveValidatorHandoff(compiled, node.node_id, artifactRegistry, {
       validatorAgentInstanceId: run.agent_instance_id,
       coordinatorAgentInstanceId: coordinatorAgentId,
+      launchReceipt: handoff.launch_context?.launch_receipt,
     });
   } catch (error) {
     err(errors, "artifact_binding", `${at}.validator_handoff.artifact_bindings`, error.message);

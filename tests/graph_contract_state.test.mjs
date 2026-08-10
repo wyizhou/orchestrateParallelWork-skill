@@ -14,7 +14,9 @@ import {
   compileBundle,
   computePlanHash,
   computeValidatorHandoffDigest,
+  computeValidatorLaunchReceiptDigest,
   createValidatorHandoff,
+  createValidatorLaunchEnvelope,
   createExecutionState,
   effectiveCapacity,
   invalidateArtifactDescendants,
@@ -152,6 +154,26 @@ function approved(bundle, hash = computePlanHash(bundle)) {
 
 const TEST_DIGEST = `sha256:${"a".repeat(64)}`;
 
+function codexLaunchReceipt(compiled, nodeId, validatorAgentInstanceId, approval = approved(compiled.bundle, compiled.hash), coordinatorAgentInstanceId = "coordinator") {
+  const envelope = createValidatorLaunchEnvelope(compiled, nodeId, { validatorAgentInstanceId, approval });
+  const receipt = {
+    schema_version: "1.1",
+    runtime: "codex",
+    node_id: nodeId,
+    validator_agent_instance_id: validatorAgentInstanceId,
+    context_mode: "fresh",
+    fork_turns: "none",
+    inherited_turn_count: 0,
+    host_launch_id: `host-launch-${nodeId}-${validatorAgentInstanceId}`,
+    host_receipt_ref: `host-receipt://${nodeId}/${validatorAgentInstanceId}`,
+    receipt_source: "codex-host-launch-result",
+    recorded_by_coordinator_agent_instance_id: coordinatorAgentInstanceId,
+    launch_envelope_digest: envelope.envelope_digest,
+  };
+  receipt.receipt_digest = computeValidatorLaunchReceiptDigest(receipt);
+  return receipt;
+}
+
 function validatorRuntime(compiled, { validatorAgent = "validator-1", coordinatorAgent = "coordinator", artifactStatus = "accepted" } = {}) {
   const workerRun = {
     node_run_id: "build-a1", node_id: "build", attempt: 1, agent_instance_id: "worker-1",
@@ -170,7 +192,8 @@ function validatorRuntime(compiled, { validatorAgent = "validator-1", coordinato
   };
   if (artifactStatus === "accepted") {
     validatorRun.validator_handoff = createValidatorHandoff(compiled, "validate", artifacts, {
-      validatorAgentInstanceId: validatorAgent, coordinatorAgentInstanceId: coordinatorAgent, approval: approved(compiled.bundle, compiled.hash),
+      validatorAgentInstanceId: validatorAgent, coordinatorAgentInstanceId: coordinatorAgent,
+      launchReceipt: codexLaunchReceipt(compiled, "validate", validatorAgent, approved(compiled.bundle, compiled.hash), coordinatorAgent), approval: approved(compiled.bundle, compiled.hash),
     });
     validatorRun.input_artifacts = structuredClone(validatorRun.validator_handoff.artifact_bindings);
   }
@@ -374,6 +397,29 @@ test("validator handoff purity covers every declared content-source partition", 
   assert(validateBundle(implementerSummaryMarker).errors.some((item) => item.code === "validator_bias"));
 });
 
+test("Codex launch receipt behavior rejects every inherited-history partition", () => {
+  const compiled = compileBundle(validBundle());
+  const runtime = validatorRuntime(compiled);
+  const base = codexLaunchReceipt(compiled, "validate", "validator-context");
+  const makeHandoff = (launchReceipt) => createValidatorHandoff(compiled, "validate", runtime.artifacts, {
+    validatorAgentInstanceId: "validator-context", coordinatorAgentInstanceId: "coordinator",
+    launchReceipt, approval: approved(compiled.bundle, compiled.hash),
+  });
+  const accepted = makeHandoff(base);
+  assert.equal(accepted.launch_context.launch_receipt.fork_turns, "none");
+  assert.equal(accepted.launch_context.launch_receipt.inherited_turn_count, 0);
+  assert.equal(accepted.handoff_digest, computeValidatorHandoffDigest(accepted));
+
+  for (const forkTurns of [undefined, "all", "1", "3"]) {
+    const receipt = structuredClone(base);
+    if (forkTurns === undefined) delete receipt.fork_turns;
+    else receipt.fork_turns = forkTurns;
+    receipt.inherited_turn_count = forkTurns === "none" ? 0 : 1;
+    receipt.receipt_digest = computeValidatorLaunchReceiptDigest(receipt);
+    assert.throws(() => makeHandoff(receipt), /fork_turns none, and zero inherited turns/);
+  }
+});
+
 test("validator agent identity is disjoint across every declared execution-run partition", () => {
   const compiled = compileBundle(validBundle());
   const fresh = validatorRuntime(compiled);
@@ -405,9 +451,10 @@ test("distinct validation nodes cannot reuse one agent instance, while same-node
   };
   const artifacts = { schema_version: "1.1", execution_run_id: state.execution_run_id, artifacts: [] };
   assert.deepEqual(markReadyNodes(compiled, state, approval, artifacts), ["validate-left", "validate-right"]);
-  const left = activateNode(compiled, state, approval, runs, "validate-left", "validator-shared", artifacts);
+  const sharedReceipt = codexLaunchReceipt(compiled, "validate-left", "validator-shared", approval);
+  const left = activateNode(compiled, state, approval, runs, "validate-left", "validator-shared", artifacts, sharedReceipt);
   assert.throws(
-    () => activateNode(compiled, state, approval, runs, "validate-right", "validator-shared", artifacts),
+    () => activateNode(compiled, state, approval, runs, "validate-right", "validator-shared", artifacts, codexLaunchReceipt(compiled, "validate-right", "validator-shared", approval)),
     /distinct across validation nodes/,
   );
   assert.equal(state.nodes["validate-right"].status, "ready");
@@ -420,6 +467,7 @@ test("distinct validation nodes cannot reuse one agent instance, while same-node
   right.validator_handoff = createValidatorHandoff(compiled, "validate-right", artifacts, {
     validatorAgentInstanceId: right.agent_instance_id,
     coordinatorAgentInstanceId: runs.coordinator_agent_instance_id,
+    launchReceipt: codexLaunchReceipt(compiled, "validate-right", right.agent_instance_id, approval),
     approval,
   });
   runs.entries.push(right);
@@ -443,18 +491,19 @@ test("validator activation constructs its handoff before mutating execution stat
   const runtime = validatorRuntime(compiled);
   const registry = { schema_version: "1.1", execution_run_id: state.execution_run_id, coordinator_agent_instance_id: "coordinator", entries: [runtime.runs.entries[0]] };
   const approval = approved(bundle, compiled.hash);
+  const receipt = codexLaunchReceipt(compiled, "validate", "validator-1", approval);
   assert.deepEqual(markReadyNodes(compiled, state, approval, runtime.artifacts), ["validate"]);
-  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts), /distinct/);
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts, codexLaunchReceipt(compiled, "validate", "worker-1", approval)), /distinct/);
   assert.equal(state.nodes.validate.status, "ready");
   registry.entries = [];
-  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts), /artifact producer/);
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "worker-1", runtime.artifacts, codexLaunchReceipt(compiled, "validate", "worker-1", approval)), /artifact producer/);
   assert.equal(state.nodes.validate.status, "ready");
   registry.entries = [runtime.runs.entries[0]];
   runtime.artifacts.artifacts[0].status = "stale";
-  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts), /accepted artifact/);
+  assert.throws(() => activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts, receipt), /accepted artifact/);
   assert.equal(state.nodes.validate.status, "ready");
   runtime.artifacts.artifacts[0].status = "accepted";
-  const entry = activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts);
+  const entry = activateNode(compiled, state, approval, registry, "validate", "validator-1", runtime.artifacts, receipt);
   assert.equal(entry.validator_handoff.context_mode, "fresh");
   assert.deepEqual(entry.input_artifacts, entry.validator_handoff.artifact_bindings);
 });
@@ -480,14 +529,15 @@ test("validator handoff binds every declared exact artifact identity partition",
   assert(validateRuntimeRegistries(compiled, wrongDigest.artifacts, wrongDigest.runs).errors.some((item) => item.code === "validator_handoff"));
 
   const stale = validatorRuntime(compiled, { artifactStatus: "stale" });
-  assert.throws(() => createValidatorHandoff(compiled, "validate", stale.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", approval: approved(compiled.bundle, compiled.hash) }), /exactly one accepted artifact/);
+  assert.throws(() => createValidatorHandoff(compiled, "validate", stale.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", launchReceipt: codexLaunchReceipt(compiled, "validate", "validator-1"), approval: approved(compiled.bundle, compiled.hash) }), /exactly one accepted artifact/);
 });
 
 test("canonical validator handoff digest covers every determinism partition", () => {
   const compiled = compileBundle(validBundle());
   const runtime = validatorRuntime(compiled);
-  const first = createValidatorHandoff(compiled, "validate", runtime.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", approval: approved(compiled.bundle, compiled.hash) });
-  const repeat = createValidatorHandoff(compiled, "validate", runtime.artifacts, { coordinatorAgentInstanceId: "coordinator", validatorAgentInstanceId: "validator-1", approval: approved(compiled.bundle, compiled.hash) });
+  const launchReceipt = codexLaunchReceipt(compiled, "validate", "validator-1");
+  const first = createValidatorHandoff(compiled, "validate", runtime.artifacts, { validatorAgentInstanceId: "validator-1", coordinatorAgentInstanceId: "coordinator", launchReceipt, approval: approved(compiled.bundle, compiled.hash) });
+  const repeat = createValidatorHandoff(compiled, "validate", runtime.artifacts, { coordinatorAgentInstanceId: "coordinator", validatorAgentInstanceId: "validator-1", launchReceipt, approval: approved(compiled.bundle, compiled.hash) });
   assert.equal(first.handoff_digest, repeat.handoff_digest);
   const reordered = Object.fromEntries(Object.entries(first).reverse());
   assert.equal(computeValidatorHandoffDigest(reordered), first.handoff_digest);
@@ -690,9 +740,24 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   const runtime = validatorRuntime(compileBundle(bundle));
   const artifactFile = path.join(directory, "artifact-registry.json");
   await writeFile(artifactFile, JSON.stringify(runtime.artifacts));
-  const handoffOutput = execFileSync(process.execPath, [cli, "validator-handoff", directory, "--node", "validate", "--artifact-registry", artifactFile, "--validator-agent", "validator-cli", "--coordinator-agent", "coordinator-cli"], { encoding: "utf8" });
+  const envelopeOutput = execFileSync(process.execPath, [cli, "validator-launch-envelope", directory, "--node", "validate", "--validator-agent", "validator-cli"], { encoding: "utf8" });
+  const envelope = JSON.parse(envelopeOutput);
+  assert.equal(envelope.fork_turns, "none");
+  assert.equal(envelope.inherited_turn_count, 0);
+  const launchReceipt = {
+    schema_version: "1.1", runtime: "codex", node_id: "validate", validator_agent_instance_id: "validator-cli",
+    context_mode: "fresh", fork_turns: "none", inherited_turn_count: 0, host_launch_id: "host-cli-1",
+    host_receipt_ref: "host-receipt://cli/1", receipt_source: "codex-host-launch-result",
+    recorded_by_coordinator_agent_instance_id: "coordinator-cli",
+    launch_envelope_digest: envelope.envelope_digest,
+  };
+  launchReceipt.receipt_digest = computeValidatorLaunchReceiptDigest(launchReceipt);
+  const launchReceiptFile = path.join(directory, "validator-launch-receipt.json");
+  await writeFile(launchReceiptFile, JSON.stringify(launchReceipt));
+  const handoffOutput = execFileSync(process.execPath, [cli, "validator-handoff", directory, "--node", "validate", "--artifact-registry", artifactFile, "--validator-agent", "validator-cli", "--coordinator-agent", "coordinator-cli", "--launch-receipt", launchReceiptFile], { encoding: "utf8" });
   const handoff = JSON.parse(handoffOutput);
   assert.equal(handoff.context_mode, "fresh");
+  assert.equal(handoff.launch_context.launch_receipt.host_launch_id, "host-cli-1");
   assert.equal(handoff.artifact_bindings[0].artifact_id, "build-artifact-v1");
   assert.equal(handoff.handoff_digest, computeValidatorHandoffDigest(handoff));
 });
