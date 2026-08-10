@@ -1021,6 +1021,58 @@ test("failure partitions, retry policy boundaries, and intervention actions fail
   assert.equal(state.plan_status, "user_intervention_required");
 });
 
+test("recorded external-state failures require user action while genuinely unknown failures remain unknown", () => {
+  const record = (failure, agentInstanceId) => {
+    const bundle = validBundle();
+    const compiled = compileBundle(bundle);
+    const approval = approved(bundle, compiled.hash);
+    const state = createExecutionState(compiled);
+    const runs = { coordinator_agent_instance_id: "coordinator", entries: [] };
+    markReadyNodes(compiled, state, approval);
+    activateNode(compiled, state, approval, runs, "build", agentInstanceId, { artifacts: [] }, codexLaunchReceipt(compiled, "build", agentInstanceId, approval));
+    return { result: recordNodeFailure(compiled, state, runs, { artifacts: [] }, "build", failure), state };
+  };
+
+  const external = record({ code: "external_state", reason: "waiting for an external change" }, "external-state-agent");
+  assert.equal(external.result.decision_reason, "user-action-required");
+  assert.equal(external.state.intervention.reason, "user-action-required");
+
+  const unknown = record({ code: "mystery", reason: "unclassified failure" }, "unknown-failure-agent");
+  assert.equal(unknown.result.decision_reason, "unknown-failure");
+  assert.equal(unknown.state.intervention.reason, "unknown-failure");
+});
+
+test("recordNodeFailure reports only mixed-state descendants actually transitioned to paused", () => {
+  const bundle = validBundle();
+  const compiled = compileBundle(bundle);
+  const approval = approved(bundle, compiled.hash);
+  const state = createExecutionState(compiled);
+  const runs = { coordinator_agent_instance_id: "coordinator", entries: [] };
+  compiled.topology.outgoing = new Map([
+    ["build", ["validate", "stale-child", "accepted-child", "integrated-child", "skipped-child", "cancelled-child", "already-paused-child"]],
+  ]);
+  Object.assign(state.nodes, {
+    "stale-child": { status: "stale", attempt: 1 },
+    "accepted-child": { status: "accepted", attempt: 1 },
+    "integrated-child": { status: "integrated", attempt: 1 },
+    "skipped-child": { status: "skipped", attempt: 0 },
+    "cancelled-child": { status: "cancelled", attempt: 0 },
+    "already-paused-child": { status: "paused", attempt: 0, paused_by: "other-node", status_before_pause: "blocked" },
+  });
+  markReadyNodes(compiled, state, approval);
+  activateNode(compiled, state, approval, runs, "build", "mixed-descendants-agent", { artifacts: [] }, codexLaunchReceipt(compiled, "build", "mixed-descendants-agent", approval));
+
+  const stopped = recordNodeFailure(compiled, state, runs, { artifacts: [] }, "build", { category: "non-retryable", code: "permission", reason: "permission denied" });
+  assert.deepEqual(stopped.notice.paused_descendants, ["validate", "stale-child"]);
+  assert.deepEqual(state.intervention.paused_descendants, ["validate", "stale-child"]);
+  assert.equal(state.nodes.validate.status, "paused");
+  assert.equal(state.nodes["stale-child"].status, "paused");
+  for (const status of ["accepted", "integrated", "skipped", "cancelled"]) {
+    assert.equal(state.nodes[`${status}-child`].status, status);
+  }
+  assert.equal(state.nodes["already-paused-child"].paused_by, "other-node");
+});
+
 test("failure reasons redact complete authorization credentials and discard private stack frames", () => {
   const adversarial = "authorization: Bearer live-token.abc_123\nError: denied\n at run (/Users/alice/private/service.mjs:42:7)";
   const reason = redactFailureReason(adversarial);

@@ -1297,7 +1297,14 @@ export function recordNodeFailure(compiled, state, nodeRunRegistry, artifactRegi
   let decision = "automatic-retry";
   let decisionReason = "retryable-below-limits";
   if (category === "non-retryable") { decision = "user-intervention"; decisionReason = "non-retryable"; }
-  else if (category === "user-action-required") { decision = "user-intervention"; decisionReason = failure?.category === "user-action-required" ? "user-action-required" : "unknown-failure"; }
+  else if (category === "user-action-required") {
+    const code = String(failure?.code ?? failure?.type ?? "").toLowerCase();
+    const recognizedUserActionCode = /^(external[_-]?state|corrective[_-]?input|user[_-]?input|credential[_-]?refresh)$/.test(code);
+    decision = "user-intervention";
+    decisionReason = failure?.category === "user-action-required" || (!Object.hasOwn(failure ?? {}, "category") && recognizedUserActionCode)
+      ? "user-action-required"
+      : "unknown-failure";
+  }
   else if (run.attempt >= policy.max_attempts) { decision = "user-intervention"; decisionReason = "maximum-attempts-exhausted"; }
   else if (consecutive >= policy.consecutive_equivalent_failure_limit) { decision = "user-intervention"; decisionReason = "equivalent-failure-threshold-reached"; }
   const failureDecision = {
@@ -1316,21 +1323,23 @@ export function recordNodeFailure(compiled, state, nodeRunRegistry, artifactRegi
   if (decision === "automatic-retry") return { ...failureDecision, retry_policy: policy, next_attempt: run.attempt + 1 };
 
   const descendants = descendantIds(compiled, nodeId);
+  const pausedDescendants = [];
   for (const id of descendants) {
     const current = state.nodes[id];
-    if (!current || ["accepted", "integrated", "skipped", "cancelled"].includes(current.status)) continue;
+    if (!current || ["accepted", "integrated", "paused", "skipped", "cancelled"].includes(current.status)) continue;
     state.nodes[id] = { ...current, status: "paused", paused_by: nodeId, status_before_pause: current.status };
+    pausedDescendants.push(id);
     for (const descendantRun of list(nodeRunRegistry.entries).filter((item) => item.node_id === id && item.status === "active")) descendantRun.status = "paused";
   }
   state.plan_status = "user_intervention_required";
-  state.intervention = { node_id: nodeId, reason: decisionReason, attempts: run.attempt, paused_descendants: descendants };
+  state.intervention = { node_id: nodeId, reason: decisionReason, attempts: run.attempt, paused_descendants: pausedDescendants };
   const preserved = list(artifactRegistry?.artifacts).filter((artifact) => artifact.producer?.node_id === nodeId).map((artifact) => artifact.artifact_id).filter(Boolean).sort();
   const notice = {
     node_id: nodeId,
     attempts: run.attempt,
     category,
     reason: failureDecision.reason,
-    paused_descendants: descendants,
+    paused_descendants: pausedDescendants,
     preserved_artifacts: preserved,
     allowed_actions: ["continue", "revise", "cancel", "corrective-input"],
   };
