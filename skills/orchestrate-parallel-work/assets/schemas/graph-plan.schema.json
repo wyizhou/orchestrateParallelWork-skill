@@ -9,6 +9,7 @@
     "plan_id": { "type": "string", "minLength": 1 },
     "plan_version": { "type": "integer", "minimum": 1 },
     "plan_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "control_mode": { "enum": ["approval", "unattended"] },
     "status": { "enum": ["draft", "graph_validated", "awaiting_user_approval", "approved", "running", "validating", "completed", "rejected", "revision_requested", "revoked", "failed", "cancelled", "superseded"] },
     "goal_contract": { "type": "object" },
     "execution_profile": {

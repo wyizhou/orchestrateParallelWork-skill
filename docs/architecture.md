@@ -7,7 +7,7 @@
 项目由四层组成：
 
 1. **Skill 指令层**：`SKILL.md` 让 Planner 根据目标、风险和运行时能力设计执行图。
-2. **契约与编译层**：JSON Schema 和 `graphctl.mjs` 校验 Graph、Task、Artifact、批准记录及运行状态。
+2. **契约与编译层**：JSON Schema 和 `graphctl.mjs` 校验 Graph、Task、Artifact、控制模式、适用的批准记录及运行状态。
 3. **执行控制面**：Coordinator 按 DAG 释放 Node，登记不可变 Artifact，并维护状态与事件。
 4. **可视化层**：只读 localhost Dashboard 从落地控制面生成实时页面。
 
@@ -34,7 +34,7 @@
 └── dashboard.log
 ```
 
-计划文件参与批准 hash；运行状态不参与。`events.ndjson` 是追加式事实流，`state.json` 是最后写入的单调 revision 标记。Dashboard 生命周期文件不改变业务计划身份。
+计划文件参与 canonical hash；运行状态不参与。`events.ndjson` 是追加式事实流，`state.json` 是最后写入的单调 revision 标记。Dashboard 生命周期文件不改变业务计划身份。
 
 ## 3. Graph Contract Schema 1.1
 
@@ -48,6 +48,8 @@ Graph 是有向无环图：
 - fan-out 形成并行，fan-in 形成汇合，多层组合形成串并行。
 
 编译器拒绝循环、悬空引用、端口不匹配、重复生产者、孤立 Node、缺失输入以及无序写入冲突。
+
+新计划显式写入 `control_mode: "approval" | "unattended"`，该字段参与 canonical hash。运行时把缺字段解析为 `approval`，但不会把默认值写回历史合同，因此旧 hash 和旧批准仍保持原语义。调用方自然语言描述字段要求包含中文；协议标识符、URI、路径、命令和 hash 等技术字段明确豁免。
 
 ### 执行档位
 
@@ -84,9 +86,11 @@ Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版
 
 每个 Node 的类型化 `retry_policy` 进入批准 hash，缺省值为最多 3 个 attempt 和连续 2 次等价失败。失败先归类，再以脱敏规范事实计算指纹；只有 retryable 且未到两类阈值时才自动重试。其余失败使 Node/Plan 进入 `user_intervention_required` 并暂停后代。continue 只适用于 plan ID/version/hash 不变且已记录阻塞条件改变的情况，并总是创建新 Agent、新 attempt 和零历史启动证据；合同或范围改变必须产生新 Plan version。Artifact 历史不被覆盖。
 
-## 4. 批准与调度
+## 4. 控制模式、批准与调度
 
-规范化 hash 覆盖 Graph、Agent Types、Tasks、Artifact Catalog、范围、外部影响和验证例外。只有一个当前不可变计划处于 `awaiting_user_approval` 时，用户的精确回复 `批准` 才会解析为批准；记录保留匹配的 Plan ID、版本和 canonical hash。任何空白、标点、同义词、多个候选、陈旧 hash/version 或非等待状态都失败关闭。
+规范化 hash 覆盖 `control_mode`、Graph、Agent Types、Tasks、Artifact Catalog、范围、外部影响和验证例外。`approval` 是缺省且失败关闭的模式：只有一个当前不可变计划处于 `awaiting_user_approval` 时，精确回复 `批准` 才会记录匹配的 Plan ID、版本和 hash；空白、标点、同义词、多个候选、陈旧身份或非等待状态都失败关闭。
+
+`unattended` 必须由调用方明确选择并绑定进计划 hash；运行时可以在没有 `approval.json` 的情况下调度，而且不会制造 `approved` 记录。它只省略计划批准：宿主权限、写入/禁止范围、原始授权和外部影响边界、容量、Agent Type 限制、全新零历史 Agent、重试/人工干预、测试/lint 门以及独立 Validator 均继续执行。合同、范围或影响改变仍需新 Plan version；无人值守不会把新范围解释为已授权。
 
 每次调度计算：
 
@@ -98,9 +102,9 @@ effective_capacity = min(15, runtime_capacity, permission_capacity)
 
 ## 5. 交付与独立验证
 
-每个 Node 必须提交测试与 lint 的原始证据。测试不适用时只能使用计划中已声明并由用户批准的等价检查。
+每个 Node 必须提交测试与 lint 的原始证据。测试不适用时只能使用计划中已声明并由控制模式授权的等价检查。
 
-Validator 每次 activation 都遵守全角色的新 Agent Instance、零继承历史和启动证据规则。其输入进一步收窄为从已批准事实合同确定性生成的 manifest，只包含验证与 Node ID、源计划身份、Validator/Coordinator 身份、启动证据、功能点、模块、权威输入、精确 Artifact 绑定（contract ID、Artifact ID、accepted version、SHA-256 digest）、一致性步骤和事实型边界维度；不得包含实现者或 Coordinator 叙事、自评、已知结果/缺陷、修复框架或导向性结论。Codex 适配器要求每次启动精确使用 `fork_turns: "none"` 与 `inherited_turn_count: 0`；省略、`"all"` 和任何正数 bounded history 均被拒绝。
+Validator 每次 activation 都遵守全角色的新 Agent Instance、零继承历史和启动证据规则。其输入进一步收窄为从控制模式授权的事实合同确定性生成的 manifest，只包含验证与 Node ID、源计划身份、Validator/Coordinator 身份、启动证据、功能点、模块、权威输入、精确 Artifact 绑定（contract ID、Artifact ID、accepted version、SHA-256 digest）、一致性步骤和事实型边界维度；不得包含实现者或 Coordinator 叙事、自评、已知结果/缺陷、修复框架或导向性结论。Codex 适配器要求每次启动精确使用 `fork_turns: "none"` 与 `inherited_turn_count: 0`；省略、`"all"` 和任何正数 bounded history 均被拒绝。
 
 `validator_handoff.launch_context` 保存完整 envelope 和 receipt，`handoff_digest` 覆盖两者。完整 manifest 还记录 `context_mode: "fresh"`、源 `plan_id`/`plan_version`/`plan_hash`、精确 `artifact_bindings` 以及 Validator/Coordinator Agent Instance；验证 Node 的 `input_artifacts` 复制相同的 Artifact contract ID、Artifact ID、version 和 digest。Validator 身份不得与 Coordinator、任何非验证 Agent、待验证 Artifact 生产者或另一验证 Node 相同，且每个重试必须换新实例并保持事实白名单与只读。启动 receipt、绑定、digest、身份或上下文证据缺失或不匹配会阻止 active 和 accepted。旧 Validator Run 若没有新启动证据，只保留为历史审计，必须生成新 attempt 才能通过当前 schema。每个边界检查必须记录实际生成样例：
 

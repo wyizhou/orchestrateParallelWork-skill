@@ -6,10 +6,11 @@ export const SCHEMA_VERSION = "1.1";
 export const HARD_AGENT_LIMIT = 15;
 export const DEFAULT_RETRY_POLICY = Object.freeze({ max_attempts: 3, consecutive_equivalent_failure_limit: 2 });
 export const FAILURE_CATEGORIES = Object.freeze(["retryable", "non-retryable", "user-action-required"]);
+export const CONTROL_MODES = Object.freeze(["approval", "unattended"]);
 
 export const PLAN_TRANSITIONS = Object.freeze({
   draft: ["graph_validated", "cancelled"],
-  graph_validated: ["awaiting_user_approval", "cancelled"],
+  graph_validated: ["awaiting_user_approval", "running", "cancelled"],
   awaiting_user_approval: ["approved", "rejected", "revision_requested", "cancelled"],
   approved: ["running", "revoked", "cancelled", "superseded"],
   running: ["validating", "user_intervention_required", "failed", "cancelled", "revoked"],
@@ -46,6 +47,62 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 const isNonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 const list = (value) => Array.isArray(value) ? value : [];
 const SHA256_PATTERN = /^sha256:[0-9a-f]{64}$/;
+const HAN_TEXT = /\p{Script=Han}/u;
+const TECHNICAL_IDENTIFIER = /^(?:[A-Z][A-Z0-9_:-]*|[a-z][a-z0-9]*(?:[-_.:/@][A-Za-z0-9]+)+)$/;
+const TECHNICAL_COMMAND = /^(?:npm|npx|node|git|bash|sh|python3?|pnpm|yarn|deno|bun)\s+[-\w./:@=]+(?:\s+[-\w./:@=]+)*$/;
+
+export function resolveControlMode(plan) {
+  const mode = plan?.control_mode;
+  if (mode === undefined) return "approval";
+  if (!CONTROL_MODES.includes(mode)) throw new TypeError("control_mode must be exactly approval or unattended");
+  return mode;
+}
+
+function isTechnicalText(value) {
+  const text = typeof value === "string" ? value.trim() : "";
+  return SHA256_PATTERN.test(text)
+    || TECHNICAL_IDENTIFIER.test(text)
+    || TECHNICAL_COMMAND.test(text)
+    || /^(?:https?|file|input|request|artifact|host-receipt):\/\//.test(text);
+}
+
+function validateChineseDescription(value, at, errors) {
+  if (!isNonEmpty(value)) return err(errors, "caller_description_language", at, "调用方自然语言描述不能为空，并且必须使用中文");
+  if (!HAN_TEXT.test(value) && !isTechnicalText(value)) {
+    err(errors, "caller_description_language", at, "调用方自然语言描述必须包含中文；协议标识符、路径、命令和哈希等技术文本除外");
+  }
+}
+
+function validateCallerDescriptions(bundle, errors) {
+  // Missing control_mode denotes a historical contract. It remains valid and hash-stable;
+  // newly compiled contracts explicitly bind a mode and receive the language checks below.
+  if (!Object.hasOwn(bundle.graphPlan ?? {}, "control_mode")) return;
+  const goal = bundle.graphPlan?.goal_contract;
+  if (isObject(goal)) {
+    if (Object.hasOwn(goal, "objective")) validateChineseDescription(goal.objective, "graphPlan.goal_contract.objective", errors);
+    for (const field of ["non_goals", "authoritative_inputs"]) {
+      for (const [index, value] of list(goal[field]).entries()) validateChineseDescription(value, `graphPlan.goal_contract.${field}[${index}]`, errors);
+    }
+  }
+  for (const [taskIndex, task] of list(bundle.tasks).entries()) {
+    const base = `tasks[${taskIndex}]`;
+    validateChineseDescription(task?.goal, `${base}.goal`, errors);
+    for (const [index, feature] of list(task?.feature_points).entries()) validateChineseDescription(feature?.expected_behavior, `${base}.feature_points[${index}].expected_behavior`, errors);
+    for (const field of ["authoritative_inputs", "constraints", "completion_criteria"]) {
+      for (const [index, value] of list(task?.[field]).entries()) validateChineseDescription(value, `${base}.${field}[${index}]`, errors);
+    }
+    for (const [index, dimension] of list(task?.boundary_dimensions).entries()) {
+      validateChineseDescription(dimension?.subject, `${base}.boundary_dimensions[${index}].subject`, errors);
+      for (const [partitionIndex, partition] of list(dimension?.partitions).entries()) validateChineseDescription(partition, `${base}.boundary_dimensions[${index}].partitions[${partitionIndex}]`, errors);
+    }
+    const brief = task?.validation_brief;
+    for (const [index, feature] of list(brief?.feature_points).entries()) validateChineseDescription(feature?.expected_behavior, `${base}.validation_brief.feature_points[${index}].expected_behavior`, errors);
+    for (const [index, check] of list(brief?.boundary_checks).entries()) {
+      validateChineseDescription(check?.invariant, `${base}.validation_brief.boundary_checks[${index}].invariant`, errors);
+      for (const [partitionIndex, partition] of list(check?.partitions).entries()) validateChineseDescription(partition, `${base}.validation_brief.boundary_checks[${index}].partitions[${partitionIndex}]`, errors);
+    }
+  }
+}
 
 export function normalizeRetryPolicy(policy) {
   if (policy === undefined) return { ...DEFAULT_RETRY_POLICY };
@@ -425,6 +482,7 @@ function validateBasicDocuments(bundle, errors) {
     if (task?.schema_version !== SCHEMA_VERSION) err(errors, "schema_version", `tasks[${index}].schema_version`, `must be ${SCHEMA_VERSION}`);
   }
   if (graphPlan?.capacity?.hard_limit !== HARD_AGENT_LIMIT) err(errors, "capacity", "graphPlan.capacity.hard_limit", `must equal ${HARD_AGENT_LIMIT}`);
+  try { resolveControlMode(graphPlan); } catch (error) { err(errors, "control_mode", "graphPlan.control_mode", error.message); }
   try {
     const actual = effectiveCapacity(graphPlan?.capacity);
     if (graphPlan?.capacity?.effective_capacity !== actual) err(errors, "capacity", "graphPlan.capacity.effective_capacity", `must equal min(hard,runtime,permission) = ${actual}`);
@@ -436,6 +494,7 @@ function validateBasicDocuments(bundle, errors) {
 export function validateBundle(bundle, { requireApproval = false } = {}) {
   const errors = [];
   validateBasicDocuments(bundle, errors);
+  validateCallerDescriptions(bundle, errors);
   const plan = bundle.graphPlan ?? {};
   const nodes = list(plan.nodes);
   const edges = list(plan.edges);
@@ -612,6 +671,7 @@ export function validateBundle(bundle, { requireApproval = false } = {}) {
 }
 
 function validateApproval(bundle, hash, errors) {
+  if (bundle.graphPlan?.control_mode === "unattended") return;
   const approval = bundle.approval;
   if (!approvalMatches(approval, { ...bundle.graphPlan, plan_hash: hash })) {
     err(errors, "approval", "approval", "exact plan id, version, hash and capacity are not approved");
@@ -700,7 +760,7 @@ function deriveAgentLaunchEnvelope(compiled, nodeId, agentInstanceId) {
 
 export function createAgentLaunchEnvelope(compiled, nodeId, options = {}) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating an agent launch envelope");
+  if (!executionAuthorized(compiled, options.approval)) throw new Error("matching plan approval is required before creating an agent launch envelope");
   if (plan.capacity.effective_capacity <= 1) throw new Error("effective capacity 1 has no delegated Agent slot; launch fails closed");
   return deriveAgentLaunchEnvelope(compiled, nodeId, options.agentInstanceId);
 }
@@ -751,8 +811,7 @@ function deriveAgentHandoff(compiled, nodeId, artifactRegistry, { agentInstanceI
 }
 
 export function createAgentHandoff(compiled, nodeId, artifactRegistry, options = {}) {
-  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating an agent handoff");
+  if (!executionAuthorized(compiled, options.approval)) throw new Error("matching plan approval is required before creating an agent handoff");
   return deriveAgentHandoff(compiled, nodeId, artifactRegistry, options);
 }
 
@@ -762,8 +821,7 @@ function deriveValidatorLaunchEnvelope(compiled, nodeId, validatorAgentInstanceI
 }
 
 export function createValidatorLaunchEnvelope(compiled, nodeId, options = {}) {
-  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating a validator launch envelope");
+  if (!executionAuthorized(compiled, options.approval)) throw new Error("matching plan approval is required before creating a validator launch envelope");
   return deriveValidatorLaunchEnvelope(compiled, nodeId, options.validatorAgentInstanceId);
 }
 
@@ -856,8 +914,7 @@ function deriveValidatorHandoff(compiled, nodeId, artifactRegistry, {
 }
 
 export function createValidatorHandoff(compiled, nodeId, artifactRegistry, options = {}) {
-  const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(options.approval, plan)) throw new Error("matching plan approval is required before creating a validator handoff");
+  if (!executionAuthorized(compiled, options.approval)) throw new Error("matching plan approval is required before creating a validator handoff");
   return deriveValidatorHandoff(compiled, nodeId, artifactRegistry, options);
 }
 
@@ -906,6 +963,11 @@ export function approvalMatches(approval, plan) {
     && approval.approved_capacity >= plan.capacity.effective_capacity;
 }
 
+export function executionAuthorized(compiled, approval = compiled?.bundle?.approval) {
+  if (resolveControlMode(compiled?.bundle?.graphPlan) === "unattended") return true;
+  return approvalMatches(approval, { ...compiled.bundle.graphPlan, plan_hash: compiled.hash });
+}
+
 function approvalScopeFromBundle(bundle) {
   const approvedExternalEffects = [...new Set(list(bundle.tasks).flatMap((task) => list(task.allowed_external_effects)))].sort();
   const approvedValidationExceptions = [];
@@ -921,6 +983,7 @@ export function resolveBareApproval(reply, candidates, { approvedBy = "user", ap
   if (!Array.isArray(candidates) || candidates.length !== 1) throw new Error("bare approval requires exactly one current displayed plan candidate");
   const bundle = candidates[0]?.bundle ?? candidates[0];
   if (!isObject(bundle?.graphPlan)) throw new Error("approval candidate must contain a Graph bundle");
+  if (resolveControlMode(bundle.graphPlan) === "unattended") throw new Error("unattended plans do not accept or create plan approval records");
   if (!isNonEmpty(bundle.graphPlan.plan_hash) || bundle.graphPlan.plan_hash !== computePlanHash(bundle)) throw new Error("bare approval candidate is stale or changed from its displayed canonical hash");
   const compiled = compileBundle(bundle);
   const plan = bundle.graphPlan;
@@ -952,10 +1015,12 @@ export function assertNodeTransition(from, to) {
 }
 
 export function createExecutionState(compiled) {
+  const controlMode = resolveControlMode(compiled.bundle.graphPlan);
   return {
     schema_version: SCHEMA_VERSION,
     execution_run_id: `${compiled.bundle.graphPlan.plan_id}-v${compiled.bundle.graphPlan.plan_version}`,
-    plan_status: "awaiting_user_approval",
+    plan_status: controlMode === "unattended" ? "graph_validated" : "awaiting_user_approval",
+    control_mode: controlMode,
     plan_hash: compiled.hash,
     interventions: [],
     nodes: Object.fromEntries(compiled.bundle.graphPlan.nodes.map((node) => [node.node_id, { status: "blocked", attempt: 0 }])),
@@ -964,7 +1029,7 @@ export function createExecutionState(compiled) {
 
 function dependencyEligibleNodeIds(compiled, state, approval, artifactRegistry) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(approval, plan) || state.plan_status === "user_intervention_required") return [];
+  if (!executionAuthorized(compiled, approval) || state.plan_status === "user_intervention_required") return [];
   const acceptedArtifacts = new Set(list(artifactRegistry.artifacts).filter((artifact) => artifact.status === "accepted").map((artifact) => artifact.artifact_contract_id));
   const predecessors = new Map(plan.nodes.map((node) => [node.node_id, []]));
   for (const edge of plan.edges) predecessors.get(edge.to.node_id)?.push(edge);
@@ -1014,13 +1079,14 @@ export function markReadyNodes(compiled, state, approval, artifactRegistry = { a
       state.nodes[nodeId].status = "ready";
     }
   }
-  if (eligible.length && state.plan_status === "awaiting_user_approval") state.plan_status = "approved";
+  if (eligible.length && state.plan_status === "awaiting_user_approval" && resolveControlMode(compiled.bundle.graphPlan) === "approval") state.plan_status = "approved";
+  if (eligible.length && state.plan_status === "graph_validated" && resolveControlMode(compiled.bundle.graphPlan) === "unattended") state.plan_status = "running";
   return readyNodeIds(compiled, state, approval, artifactRegistry, nodeRunRegistry);
 }
 
 export function activateNode(compiled, state, approval, nodeRunRegistry, nodeId, agentInstanceId, artifactRegistry = { artifacts: [] }, launchReceipt = null) {
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("matching plan approval is required before activation");
+  if (!executionAuthorized(compiled, approval) || state.plan_hash !== compiled.hash) throw new Error("matching plan approval is required before activation");
   if (plan.capacity.effective_capacity <= 1) throw new Error("effective capacity 1 has no delegated Agent slot; execution fails closed because every Node, including Validators, must use a fresh instance distinct from the Coordinator");
   if (state.nodes?.[nodeId]?.status !== "ready") throw new Error(`${nodeId} is not ready`);
   if (!isNonEmpty(agentInstanceId)) throw new Error("agent instance id is required");
@@ -1350,7 +1416,7 @@ export function applyInterventionAction(compiled, state, nodeRunRegistry, approv
   const allowed = ["continue", "revise", "cancel", "corrective-input"];
   if (!isObject(actionInput) || !allowed.includes(actionInput.action)) throw new Error("intervention action must be exactly one of continue, revise, cancel, or corrective-input");
   const plan = { ...compiled.bundle.graphPlan, plan_hash: compiled.hash };
-  if (!approvalMatches(approval, plan) || state.plan_hash !== compiled.hash) throw new Error("intervention action requires the unchanged approved plan identity");
+  if (!executionAuthorized(compiled, approval) || state.plan_hash !== compiled.hash) throw new Error("intervention action requires the unchanged authorized plan identity");
   if (state.plan_status !== "user_intervention_required" || state.nodes?.[nodeId]?.status !== "user_intervention_required") throw new Error(`${nodeId} is not awaiting user intervention`);
   if (!isNonEmpty(actionInput.actor) || !isNonEmpty(actionInput.recorded_at) || Number.isNaN(Date.parse(actionInput.recorded_at))) throw new Error("intervention action requires an actor and ISO timestamp");
   if (actionInput.changes_plan === true && actionInput.action === "continue") throw new Error("scope or contract changes require revise and a new Plan version with approval");

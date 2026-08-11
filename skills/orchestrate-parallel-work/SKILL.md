@@ -5,12 +5,12 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 
 # Orchestrate Parallel Work
 
-把复杂工作视为经契约编译的有向无环图。先规划角色、Node、Edge、Task 和 Artifact，展示完整 Graph 并等待用户批准；只执行获批版本，按依赖释放工作，并以事实型独立验证完成交付。
+把复杂工作视为经契约编译的有向无环图。先规划角色、Node、Edge、Task 和 Artifact，展示完整 Graph，再按调用方选择的 `approval` 或 `unattended` 控制模式释放工作，并以事实型独立验证完成交付。
 
 ## Guardrails
 
 1. 不因拆分扩大用户授权、目标范围、写入面或外部影响。
-2. 编排后必须停止；没有用户对具体 `plan_id`、`plan_version` 和 `plan_hash` 的明确批准，不启动执行者或 Validator。
+2. `approval` 模式下编排后必须停止；没有用户对具体 `plan_id`、`plan_version` 和 `plan_hash` 的明确批准，不启动执行者或 Validator。只有调用方明确选择并由计划 hash 绑定 `unattended` 时才省略这一道计划批准门。
 3. 不让两个活动 Node 写同一资源；无法隔离时增加依赖并串行。
 4. 每个 Node 恰好绑定一个可独立交付、重试和验证的 Task Contract。
 5. 每个 Node 交付前必须通过预先声明的测试与 lint 门，或用户随计划批准的等价检查。
@@ -18,12 +18,14 @@ description: 把复杂目标编译为可审批、可追踪的 DAG，使用类型
 
 ## 1. Confirm the operating mode
 
+- 调用方提供的目标、输入、约束、完成条件、功能行为和边界等自然语言描述必须使用中文。Plan/Node/Edge/Task/Artifact ID、Schema 枚举、URI、路径、命令、hash 和其他协议或可执行技术文本明确豁免；不要把自然语言句子伪装为技术标识符。
+- 调用方可明确选择 `control_mode: "approval"` 或 `control_mode: "unattended"`。省略、含糊或无法解析的模式按 `approval` 处理；大小写和前后空白变体不是有效的显式选择。新计划把显式模式写入 `graph-plan.json` 并绑定到 canonical hash；历史计划缺少该字段时保持原始文件和 hash，不回填默认值。
 - 用户只要求分析或计划时，生成并展示计划，不执行计划。
-- 用户要求实现或完成时，仍先生成计划并进入批准门；初始执行请求不等于批准尚未生成的计划。
+- 用户要求实现或完成且模式为 `approval` 时，仍先生成计划并进入批准门；初始执行请求不等于批准尚未生成的计划。明确 `unattended` 时，完整计划编译、展示和 Dashboard 复核后可直接进入调度。
 - 用户要求继续已批准的运行时，读取实际控制面和批准记录，只继续匹配的未完成版本。
 - 小而明确、单一产物且单一写入面的请求不使用本 Skill；直接完成。
 
-批准前只允许在隔离的 `.orchestration/runs/<run-id>/` 中创建控制面文件并启动只读 localhost Dashboard。不要修改目标实现、创建执行 worktree、启动 Worker/Validator，或产生业务外部影响。
+`approval` 模式批准前只允许在隔离的 `.orchestration/runs/<run-id>/` 中创建控制面文件并启动只读 localhost Dashboard。不要修改目标实现、创建执行 worktree、启动 Worker/Validator，或产生业务外部影响。`unattended` 不扩大用户原始授权，也不代表权限、范围或外部影响获准。
 
 ## 2. Compile the graph plan
 
@@ -54,7 +56,7 @@ Agent 角色类型数 / 预计峰值 Agents:
 编排档位 / 风险等级 / 集成与证据策略:
 Node 数 / Edge 数:
 Task 数:
-计划 Artifact 数（交付 / 证据） / 已生成 Artifact 数（批准前必须为 0）:
+计划 Artifact 数（交付 / 证据） / 已生成 Artifact 数（执行前必须为 0）:
 有效容量与预计峰值:
 执行形态与拓扑波次:
 测试、lint 等价检查或其他批准例外:
@@ -62,11 +64,13 @@ Task 数:
 Dashboard URL:
 ```
 
-Graph 视图必须显示每个 Node 和 Edge；Edge 标出传递的 Artifact。然后把计划状态设为 `awaiting_user_approval`，停止并请求用户批准这个确定版本。
+Graph 视图必须显示每个 Node 和 Edge；Edge 标出传递的 Artifact，并显示控制模式。`approval` 把计划状态设为 `awaiting_user_approval`，停止并请求批准这个确定版本；`unattended` 记录“无需计划批准”而不是制造 `approved` 批准记录，并继续进入容量与安全检查。
 
-## 4. Enforce approval and capacity
+## 4. Enforce control mode, approval and capacity
 
-只接受与当前 `plan_id`、`plan_version` 和规范化内容 hash 完全匹配的明确批准。完整计划展示后，若且唯若当前只有一个不可变计划处于 `awaiting_user_approval`，用户的精确回复 `批准`（不做 trim、不接受标点、空白、同义词或其他话语）可解析到该计划；Coordinator 随即把解析出的 Plan ID、版本和 canonical hash 原样写入批准记录。没有候选、多个候选、身份/hash 已变、非等待状态、已拒绝/撤销/取代时一律失败关闭。角色、Node、Edge、Task、Artifact、范围、外部影响、验证例外或并发上限增加发生变化时，使旧批准失效、递增版本并重新展示。
+`approval` 只接受与当前 `plan_id`、`plan_version` 和规范化内容 hash 完全匹配的明确批准。完整计划展示后，若且唯若当前只有一个不可变计划处于 `awaiting_user_approval`，用户的精确回复 `批准`（不做 trim、不接受标点、空白、同义词或其他话语）可解析到该计划；Coordinator 随即把解析出的 Plan ID、版本和 canonical hash 原样写入批准记录。没有候选、多个候选、身份/hash 已变、非等待状态、已拒绝/撤销/取代时一律失败关闭。
+
+`unattended` 的授权只来自调用方明确选择且 canonical hash 绑定的 `control_mode`；不要生成或声称存在 `approved` 记录。它只跳过上段的计划批准：宿主权限与沙箱、owned/forbidden scope、用户原始授权、外部影响、有效容量、Agent Type `max_instances`、每个 Node 的全新零历史 Agent、测试/lint 门、有界重试与明确干预、Artifact 血缘以及独立 Validator 全部保持。角色、Node、Edge、Task、Artifact、范围、外部影响、验证例外或并发上限发生材料变化时，两种模式都必须递增版本、重算 hash 并重新展示；无人值守选择不授权新增范围或影响。
 
 运行时容量降低只会缩小波次或转为串行；告知用户但不改变任务契约。每次调度计算：
 
@@ -78,7 +82,7 @@ effective_capacity = min(15, runtime_capacity, permission_capacity)
 
 ## 5. Execute approved nodes
 
-在每次 scheduler tick 检查批准仍有效。只有所有前置 Node 已 `accepted`、必需 Artifact 版本和 digest 已固定、写入面可隔离且有容量时，Node 才从 `blocked` 进入 `ready`。
+在每次 scheduler tick 检查当前计划仍由其 hash 绑定的控制模式授权；`approval` 还要复核批准仍有效。只有所有前置 Node 已 `accepted`、必需 Artifact 版本和 digest 已固定、写入面可隔离且有容量时，Node 才从 `blocked` 进入 `ready`。
 
 只由顶层 Coordinator 创建、跟进或终止执行者；执行者和 Validator 不得嵌套委派。每次 Node activation，无论角色是 Worker、研究者、Integration 还是 Validator，都必须启动一个与 Coordinator 及本次运行中所有其他 Node 不同的全新 Agent Instance；同一 Agent Type 可以复用模板，但不同 Node 永不复用 Agent Instance。每次启动都必须显式使用宿主适配器定义的全新零历史模式，并记录 `context_mode: "fresh"` 和 `inherited_turn_count: 0`；不得继承父级或其他 Node 的对话历史。
 
@@ -98,17 +102,17 @@ blocked → ready → active → submitted → accepted → integrated
 
 失败必须先归类为 `retryable`、`non-retryable` 或 `user-action-required`。运行时用脱敏后的类别、错误代码、步骤和简短原因计算规范 SHA-256 指纹；只有 retryable 且最大 attempt 与连续等价失败阈值均未触达时才自动进入新 attempt。其他情况把 Node 和 Plan 置为 `user_intervention_required`，暂停传递后代，保留所有 Artifact 历史，并输出确定性的简短通知。
 
-用户干预只接受明确的 `continue`、`revise`、`cancel` 或 `corrective-input` 审计记录；含糊输入失败关闭。`continue` 必须记录阻塞条件已变化，只能恢复同一 plan ID/version/hash，随后用全新 Agent 启动新 attempt。范围或合同变化必须 `revise`，生成新 Plan version 并重新批准。Validator 的独立、只读、事实白名单规则保持不变。
+用户干预只接受明确的 `continue`、`revise`、`cancel` 或 `corrective-input` 审计记录；含糊输入失败关闭。`continue` 必须记录阻塞条件已变化，只能恢复同一 plan ID/version/hash，随后用全新 Agent 启动新 attempt。范围或合同变化必须 `revise` 并生成新 Plan version；`approval` 重新批准，`unattended` 重新绑定和展示模式但不得借此扩大原授权。Validator 的独立、只读、事实白名单规则保持不变。
 
 ## 6. Register artifacts and integrate
 
-Artifact Catalog 是批准前的计划契约；Artifact Registry 只登记实际版本、生产 Node/run/attempt/Agent、相对 URI、文件、digest、状态和验证证据。重试创建新版本，不覆盖已接受历史。
+Artifact Catalog 是执行前的计划契约；Artifact Registry 只登记实际版本、生产 Node/run/attempt/Agent、相对 URI、文件、digest、状态和验证证据。重试创建新版本，不覆盖已接受历史。
 
 由 Coordinator 作为控制面的单一写入者原子更新 Registry、Node Run Registry、批准记录和事件。执行者只写其隔离交付面。按拓扑顺序集成已接受 Node；每一波后运行相关集成检查。
 
 ## 7. Validate facts independently
 
-每个功能点和模块至少映射到一个未参与其实现的 Validator。每次 Validator activation 都遵守第5节的全新 Agent Instance、零继承历史和启动证据规则；此外，其第一轮只接收由已批准事实合同确定性生成的结构化 handoff manifest：验证与 Node ID、源计划身份、Validator/Coordinator 身份、功能点及预期行为、模块及路径、权威输入引用、精确 Artifact 绑定（contract ID、Artifact ID、版本和 SHA-256 digest）、可复现一致性步骤，以及非空的事实型 `boundary_checks`。每个检查必须引用上游 `task_id:boundary_dimension_id`，覆盖其全部分区和最低样例数；Validator 自行生成具体输入，不接收实现者样例。现有测试通过不能替代独立生成的边界输入。
+每个功能点和模块至少映射到一个未参与其实现的 Validator。每次 Validator activation 都遵守第5节的全新 Agent Instance、零继承历史和启动证据规则；此外，其第一轮只接收由控制模式授权的事实合同确定性生成的结构化 handoff manifest：验证与 Node ID、源计划身份、Validator/Coordinator 身份、功能点及预期行为、模块及路径、权威输入引用、精确 Artifact 绑定（contract ID、Artifact ID、版本和 SHA-256 digest）、可复现一致性步骤，以及非空的事实型 `boundary_checks`。每个检查必须引用上游 `task_id:boundary_dimension_id`，覆盖其全部分区和最低样例数；Validator 自行生成具体输入，不接收实现者样例。现有测试通过不能替代独立生成的边界输入。
 
 不要向 Validator 提供实现者或 Coordinator 总结、自评、论证、推荐结论、预期结论、已知结果或缺陷导向、修复叙事，或任何继承的会话内容。Validator 默认只读，只输出 expected/observed、命令或步骤、退出码、状态、证据和覆盖缺口；不得修改产物。
 
