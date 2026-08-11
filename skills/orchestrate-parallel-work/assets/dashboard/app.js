@@ -8,7 +8,7 @@ const UI_LABELS = {
   pending:"待处理", passed:"已通过", rejected:"已拒绝", revoked:"已撤销", superseded:"已替代", approved:"已批准", "awaiting user approval":"等待用户批准", "exception approved":"例外已批准",
   connecting:"正在连接", live:"实时", waiting:"等待中", polling:"轮询中", degraded:"已降级", reconnecting:"正在重连", finalizing:"正在收尾", stopped:"已停止",
   work:"工作", integration:"集成", validation:"验证", control:"控制", data:"数据", intermediate:"中间产物", delivery:"交付产物", evidence:"验证证据", parallel:"并行", serial:"串行", hybrid:"串并行", lightweight:"轻量", standard:"标准", assurance:"高保障",
-  approval:"批准", artifact:"产物", "node status":"Node 状态", event:"事件", connection:"连接", required:"必需", optional:"可选", terminal:"终端输出"
+  approval:"批准", unattended:"无人值守", "approval not required":"无需计划批准", artifact:"产物", "node status":"Node 状态", event:"事件", connection:"连接", required:"必需", optional:"可选", terminal:"终端输出"
 };
 const clientId = globalThis.crypto?.randomUUID?.() ?? `dashboard-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
@@ -124,7 +124,7 @@ function renderGlobal() {
   $("#run-id").firstChild?.remove(); $("#run-id").prepend(document.createTextNode(`${runId()} `));
   $("#plan-value").textContent=`${planId()}${planVersion()?` · v${planVersion()}`:""}`;
   $("#revision-value").textContent=`r${snapshot.revision ?? 0}`; $("#updated-value").textContent=displayTime(snapshot.updated_at);
-  const approval=snapshot.approval?.status ?? (snapshot.phase==="awaiting_user_approval"?"awaiting_user_approval":"unknown"); $("#approval-pill").className=`pill ${statusClass(approval)}`; $("#approval-pill").textContent=pretty(approval);
+  const approval=snapshot.control?.authorization_status ?? snapshot.approval?.status ?? (snapshot.phase==="awaiting_user_approval"?"awaiting_user_approval":"unknown"); $("#approval-pill").className=`pill ${statusClass(approval)}`; $("#approval-pill").textContent=pretty(approval);
   $("#phase-pill").className=`pill ${statusClass(snapshot.phase)}`; $("#phase-pill").textContent=pretty(snapshot.phase);
   const counts={nodes:snapshot.counts.nodes,tasks:snapshot.counts.tasks,artifacts:snapshot.counts.planned_artifacts,runs:snapshot.node_runs.length,events:snapshot.events.length}; for(const [key,value] of Object.entries(counts)) $(`[data-count="${key}"]`).textContent=String(value).padStart(key==="events"?1:2,"0");
   renderBanner();
@@ -133,7 +133,8 @@ function renderGlobal() {
 function renderBanner() {
   const banner=$("#banner"); const messages=[];
   if(snapshot.health?.last_error) messages.push(`快照已降级 · ${snapshot.health.last_error}。当前显示最后一个有效修订 r${snapshot.revision}。`);
-  if(snapshot.phase==="awaiting_user_approval") messages.push("只读计划预览 · 正在等待用户在 Agent 对话中批准，本页面不会启动执行。 ");
+  if(snapshot.control?.mode==="unattended") messages.push("无人值守模式 · 仅省略计划批准；权限、范围、外部影响、容量、重试、干预和独立 Validator 仍保留。 ");
+  else if(snapshot.phase==="awaiting_user_approval") messages.push("只读计划预览 · 正在等待用户在 Agent 对话中批准，本页面不会启动执行。 ");
   if(snapshot.issues?.length) messages.push(`Graph 诊断 · ${snapshot.issues.join(" · ")}`);
   if(messages.length){banner.hidden=false;banner.replaceChildren(element("strong",{text:snapshot.health?.last_error?"已降级":"控制面提示"}),element("span",{text:messages.join(" ")}));}else banner.hidden=true;
 }
@@ -171,7 +172,7 @@ function renderGraph() {
 function renderMiniMap(model){const map=$("#mini-map");map.replaceChildren();for(const node of model.nodes){const id=idOf(node,"id","node_id"),p=model.positions.get(id);const dot=element("i",{className:`mini-dot ${["active","running"].includes(statusName(node.status))?"active":""}`});dot.style.left=`${5+(p.x/model.width)*125}px`;dot.style.top=`${5+(p.y/model.height)*60}px`;map.append(dot);}}
 function renderEdgeSelector(model){const select=$("#edge-select"),value=selected?.kind==="edge"?selected.id:"";select.replaceChildren(element("option",{text:"检查 Edge…",attrs:{value:""}}));for(const edge of model.edges){const id=idOf(edge,"id","edge_id"),{from,to}=edgeEndpoints(edge);select.append(element("option",{text:`${from} → ${to} · ${pretty(edge.kind??"data")} · ${pretty(edge.status??"waiting")}`,attrs:{value:id}}));}select.value=value;}
 
-function renderInspector(){const body=$("#inspector-body");if(!snapshot){body.replaceChildren();return;}if(!selected){const profile=snapshot.graph.execution_profile??{};$("#inspector-kind").textContent="执行图检查器";$("#inspector-title").textContent="运行概览";body.replaceChildren(section("控制面",kv([["运行 ID",runId()],["计划",`${planId()} · v${planVersion()??"—"}`],["编排模式",pretty(profile.mode??snapshot.graph.summary?.orchestration_profile??"standard")],["风险等级",pretty(profile.risk_level??"unknown")],["集成策略",profile.integration_strategy??"—"],["证据策略",profile.evidence_strategy??"—"],["阶段",pretty(snapshot.phase)],["批准状态",pretty(snapshot.approval?.status)],["修订",`r${snapshot.revision}`],["连接状态",pretty(connectionState)]])),section("诊断",kv([["Graph 问题",snapshot.issues?.length?snapshot.issues.join(" · "):"无"],["最近错误",snapshot.health?.last_error??"无"]])),raw({run:snapshot.run,state:snapshot.state,approval:snapshot.approval}));return;}if(selected.kind==="node")renderNodeInspector(selected.id);else renderEdgeInspector(selected.id);}
+function renderInspector(){const body=$("#inspector-body");if(!snapshot){body.replaceChildren();return;}if(!selected){const profile=snapshot.graph.execution_profile??{};$("#inspector-kind").textContent="执行图检查器";$("#inspector-title").textContent="运行概览";body.replaceChildren(section("控制面",kv([["运行 ID",runId()],["计划",`${planId()} · v${planVersion()??"—"}`],["控制模式",pretty(snapshot.control?.mode??"approval")],["编排模式",pretty(profile.mode??snapshot.graph.summary?.orchestration_profile??"standard")],["风险等级",pretty(profile.risk_level??"unknown")],["集成策略",profile.integration_strategy??"—"],["证据策略",profile.evidence_strategy??"—"],["阶段",pretty(snapshot.phase)],["计划批准",pretty(snapshot.control?.authorization_status??snapshot.approval?.status)],["修订",`r${snapshot.revision}`],["连接状态",pretty(connectionState)]])),section("诊断",kv([["Graph 问题",snapshot.issues?.length?snapshot.issues.join(" · "):"无"],["最近错误",snapshot.health?.last_error??"无"]])),raw({run:snapshot.run,state:snapshot.state,control:snapshot.control,approval:snapshot.approval}));return;}if(selected.kind==="node")renderNodeInspector(selected.id);else renderEdgeInspector(selected.id);}
 
 function renderNodeInspector(id){const node=nodeById(id);if(!node)return;const task=taskByNode(node),runs=runsForNode(id),run=runs[0]??{},inputs=arrayValue(task?.inputs,task?.input),outputs=arrayValue(task?.outputs,task?.output);$("#inspector-kind").textContent=`${pretty(node.node_type??"work")} Node · ${pretty(node.status)}`;$("#inspector-title").textContent=task?.goal??id;
   const retry=node.retry_policy??{max_attempts:3,consecutive_equivalent_failure_limit:2},failure=run.failure??node.retry_decision,intervention=(snapshot.intervention_records??[]).filter((item)=>item.node_id===id).at(-1);

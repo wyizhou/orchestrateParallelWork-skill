@@ -5,7 +5,7 @@
 [![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18-339933?logo=node.js&logoColor=white)](package.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-6f42c1)](https://agentskills.io/specification)
 
-一个面向复杂任务的 Graph Engineering Agent Skill。它先把目标编译成可审批的 Agent、Node、Edge、Task 与 Artifact 执行图，再按依赖关系完成串行、并行或串并行调度。
+一个面向复杂任务的 Graph Engineering Agent Skill。它先把目标编译成可审计的 Agent、Node、Edge、Task 与 Artifact 执行图，再按调用方选择的控制模式和依赖关系完成串行、并行或串并行调度。
 
 执行过程中，本地 Web Dashboard 会实时展示 Graph、任务、产物、Agent Runs 和事件。最终交付必须经过每个 Node 的测试/lint 门以及不参与实现的事实型 Validator。
 
@@ -16,8 +16,10 @@
 ```mermaid
 flowchart LR
   Goal[输入目标] --> Plan[Planner 编译 Graph]
-  Plan --> Approve{用户批准<br/>Plan ID + Version + Hash}
-  Approve -->|精确回复：批准| Ready[按容量释放 Ready 子集]
+  Plan --> Mode{调用方控制模式}
+  Mode -->|approval：精确回复批准| Approve[绑定 Plan ID + Version + Hash]
+  Mode -->|unattended：无需计划批准| Ready[按容量释放 Ready 子集]
+  Approve --> Ready
   Ready --> Parallel[串行 / 并行 / 串并行执行]
   Parallel --> Artifacts[注册不可变 Artifacts]
   Artifacts --> Validate[事实型独立验证]
@@ -25,12 +27,14 @@ flowchart LR
 ```
 
 - **依赖决定并行**：只有输入稳定、写入面互不冲突的 Node 才会同时运行。
-- **批准绑定内容**：Graph、Task、Artifact、范围或验证契约变化都会产生新 hash，并使旧批准失效；批准前状态为 `awaiting_user_approval`。只有唯一当前不可变计划等待批准时，精确回复 `批准` 才会解析到并记录该 Plan ID、版本与 hash；空白、同义词、歧义和陈旧状态都失败关闭。
+- **调用方中文描述**：新计划中由调用方提供的目标、约束、完成条件、功能行为和边界描述使用中文；Plan/Node/Task/Artifact ID、URI、路径、命令和 hash 等技术字段不受此限制。
+- **两种控制模式**：调用方可明确选择 `approval` 或 `unattended`；省略 `control_mode` 按 `approval` 处理。批准模式保留精确批准门并进入 `awaiting_user_approval`。无人值守模式只省略计划批准，不创建伪造的 `approved` 记录，也不跳过权限、范围、外部影响、容量、新 Agent、重试/干预或独立 Validator。
+- **计划身份绑定**：显式 `control_mode` 与 Graph、Task、Artifact、范围和验证契约共同进入 hash。历史计划缺少该字段时不被回填，原 hash 与批准语义保持不变。
 - **动态容量**：`effective_capacity = min(15, 平台实际容量, 当前权限容量)`，Coordinator 占一个位置；展示波次与实际 dispatch 同时受依赖、范围/影响冲突、类型 `max_instances` 和字典序约束，溢出 Node 保持 ready。容量为1时因无法启动独立 Validator 而失败关闭。
 - **模型按风险选择三档之一**：模型把选择事实写入批准绑定的 `selection_basis`；低风险小图使用轻量模式，一般复杂任务使用标准模式，高风险、多信任边界或风险含糊/变化中使用双 Validator 保障模式，不把档位选择交给用户。
 - **可编译的边界覆盖**：精度、排序、溢出等风险必须拆成具名分区和最低样例数；Validator 必须留下实际生成样例和 observed evidence。
 - **全角色上下文隔离**：Agent Type 只是无状态模板；每个 Node、重试和恢复 attempt 都以新的 Agent Instance、`fork_turns: "none"` 和零继承历史启动，实例不得复用。每次启动都有 digest 绑定的 envelope 与真实宿主 receipt，只接收任务本地事实 handoff；Validator 继续使用更窄的事实白名单。
-- **可恢复、可审计**：Artifact 版本、digest、Node attempt、批准记录和事件流共同保存完整血缘。
+- **可恢复、可审计**：Artifact 版本、digest、Node attempt、控制模式、适用的批准记录和事件流共同保存完整血缘。
 - **有界重试与主动干预**：每个 Node 使用进入计划 hash 的类型化重试策略（默认最多三次），等价失败由脱敏指纹计数；到达阈值时暂停后代，并通过审计动作恢复。
 
 ## 能做什么
@@ -110,7 +114,7 @@ http://127.0.0.1:8088
 
 ### 生命周期
 
-1. 批准前启动 Dashboard，让用户查看完整 Graph。
+1. 执行前启动 Dashboard，让用户查看完整 Graph、控制模式和计划身份。
 2. 执行时通过落地状态、SSE 和恢复轮询持续同步。
 3. 运行结束时先写入所有最终 Task、Artifact、Run 与事件。
 4. 最后发布终态 revision，等待浏览器完成最终渲染。
@@ -131,7 +135,7 @@ http://127.0.0.1:8088
 实现细节集中在 [技术架构](docs/architecture.md)，包括：
 
 - Graph Contract Schema 1.1 与三档执行策略。
-- Task、Artifact、Registry 和批准 hash。
+- Task、Artifact、Registry、控制模式和计划 hash。
 - DAG 调度、容量、失效传播与恢复。
 - 事实型 Validator 与边界样例证据。
 - Dashboard 数据源、实时同步及关闭协议。

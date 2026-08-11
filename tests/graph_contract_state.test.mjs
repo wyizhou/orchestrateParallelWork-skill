@@ -24,6 +24,7 @@ import {
   createValidatorLaunchEnvelope,
   createExecutionState,
   effectiveCapacity,
+  executionAuthorized,
   failureFingerprint,
   classifyFailure,
   formatInterventionNotice,
@@ -33,6 +34,7 @@ import {
   redactFailureReason,
   recordNodeFailure,
   resolveBareApproval,
+  resolveControlMode,
   staleDescendants,
   validateBundle,
   validateRuntimeRegistries,
@@ -161,6 +163,29 @@ function approved(bundle, hash = computePlanHash(bundle)) {
     plan_hash: hash, status: "approved", approved_by: "user", approved_at: "2026-01-01T00:00:00Z",
     approved_capacity: 3, approved_external_effects: [], approved_validation_exceptions: [],
   };
+}
+
+function chineseControlBundle(mode = "approval") {
+  const bundle = validBundle();
+  bundle.graphPlan.control_mode = mode;
+  bundle.graphPlan.goal_contract = {
+    objective: "生成并验证结果",
+    non_goals: ["不扩大写入范围"],
+    authoritative_inputs: ["用户提供的原始请求"],
+  };
+  const build = bundle.tasks.find((task) => task.task_id === "build");
+  build.goal = "生成符合合同的结果";
+  build.feature_points[0].expected_behavior = "生成一个可验证的结果";
+  build.completion_criteria = ["所有声明输出均符合合同"];
+  build.boundary_dimensions[0].subject = "结果合同边界";
+  build.boundary_dimensions[0].partitions = ["有效边界", "相邻无效值"];
+  const validate = bundle.tasks.find((task) => task.task_id === "validate");
+  validate.goal = "独立验证候选结果";
+  validate.completion_criteria = ["所有声明检查均有事实证据"];
+  validate.validation_brief.feature_points[0].expected_behavior = "生成一个可验证的结果";
+  validate.validation_brief.boundary_checks[0].partitions = ["有效边界", "相邻无效值"];
+  validate.validation_brief.boundary_checks[0].invariant = "边界输入保持声明的结果合同";
+  return bundle;
 }
 
 const TEST_DIGEST = `sha256:${"a".repeat(64)}`;
@@ -395,6 +420,71 @@ test("exact approval is mandatory before nodes become ready", () => {
   assert.deepEqual(readyNodeIds(compiled, state, approval), ["build"]);
   approval.plan_hash = `sha256:${"0".repeat(64)}`;
   assert.deepEqual(readyNodeIds(compiled, state, approval), []);
+});
+
+test("control mode resolution is exact, defaults closed, and unattended creates no approval", () => {
+  const legacy = validBundle();
+  const legacyHash = computePlanHash(legacy);
+  assert.equal(resolveControlMode(legacy.graphPlan), "approval");
+  assert.equal(computePlanHash(legacy), legacyHash);
+  const legacyCompiled = compileBundle(legacy);
+  assert.equal(executionAuthorized(legacyCompiled, undefined), false);
+
+  const approvalBundle = chineseControlBundle("approval");
+  const approvalCompiled = compileBundle(approvalBundle);
+  assert.equal(executionAuthorized(approvalCompiled, undefined), false);
+  assert.equal(executionAuthorized(approvalCompiled, approved(approvalBundle, approvalCompiled.hash)), true);
+
+  const unattendedBundle = chineseControlBundle("unattended");
+  const unattendedCompiled = compileBundle(unattendedBundle, { requireApproval: true });
+  assert.equal(executionAuthorized(unattendedCompiled, undefined), true);
+  assert.equal(createExecutionState(unattendedCompiled).plan_status, "graph_validated");
+  assert.notEqual(unattendedCompiled.hash, legacyHash);
+  assert.throws(() => resolveBareApproval("批准", [unattendedBundle]), /do not accept or create plan approval records/);
+
+  for (const invalid of ["UNATTENDED", " unattended", "unattended ", "unknown"]) {
+    const bundle = chineseControlBundle(invalid);
+    const result = validateBundle(bundle);
+    assert(result.errors.some((item) => item.code === "control_mode"), invalid);
+  }
+});
+
+test("caller description language checks Chinese, mixed text, English, blank, and technical exemptions", () => {
+  const chinese = chineseControlBundle();
+  assert.equal(validateBundle(chinese).valid, true);
+
+  const mixed = chineseControlBundle();
+  mixed.tasks[0].goal = "实现 API 调度控制";
+  assert.equal(validateBundle(mixed).valid, true);
+
+  const english = chineseControlBundle();
+  english.tasks[0].goal = "Implement scheduling control";
+  assert(validateBundle(english).errors.some((item) => item.code === "caller_description_language" && item.path.endsWith(".goal")));
+
+  const blank = chineseControlBundle();
+  blank.tasks[0].goal = "   ";
+  assert(validateBundle(blank).errors.some((item) => item.code === "caller_description_language" && item.path.endsWith(".goal")));
+
+  const technical = chineseControlBundle();
+  technical.tasks[0].authoritative_inputs = ["request://original", "src/core", "npm test", `sha256:${"a".repeat(64)}`, "FEATURE_1"];
+  assert.equal(validateBundle(technical).valid, true);
+});
+
+test("unattended skips only plan approval while retaining fresh launch, capacity, and Validator contracts", () => {
+  const bundle = chineseControlBundle("unattended");
+  const compiled = compileBundle(bundle, { requireApproval: true });
+  const state = createExecutionState(compiled);
+  const runs = { coordinator_agent_instance_id: "coordinator", entries: [] };
+  assert.deepEqual(markReadyNodes(compiled, state, undefined), ["build"]);
+  assert.equal(state.plan_status, "running");
+  const receipt = codexLaunchReceipt(compiled, "build", "unattended-worker", null);
+  const run = activateNode(compiled, state, undefined, runs, "build", "unattended-worker", { artifacts: [] }, receipt);
+  assert.equal(run.launch_context.launch_receipt.context_mode, "fresh");
+  assert.equal(compiled.bundle.graphPlan.nodes.filter((node) => node.node_type === "validation").length, 1);
+
+  const capacityOne = chineseControlBundle("unattended");
+  capacityOne.graphPlan.capacity = { hard_limit: 15, runtime_limit: 1, permission_limit: 1, effective_capacity: 1 };
+  assert(validateBundle(capacityOne).errors.some((item) => item.code === "capacity_one"));
 });
 
 test("exact bare approval resolves one immutable awaiting plan and fails closed otherwise", () => {
@@ -1179,6 +1269,8 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   const parsed = JSON.parse(output);
   assert.equal(parsed.valid, true);
   assert.equal(parsed.plan_hash, legacyHash);
+  assert.equal(parsed.control_mode, "approval");
+  assert.equal(parsed.approval_required, true);
   assert.equal(parsed.summary.node_count, 2);
   const legacyArtifactFile = path.join(directory, "legacy-artifact-registry.json");
   const legacyNodeRunFile = path.join(directory, "legacy-node-runs.json");
@@ -1233,6 +1325,21 @@ test("CLI validates a file-backed plan and emits deterministic JSON", async () =
   assert.equal(resolved.plan_id, bundle.graphPlan.plan_id);
   assert.equal(resolved.plan_version, bundle.graphPlan.plan_version);
   assert.equal(resolved.plan_hash, bundle.graphPlan.plan_hash);
+
+  const unattendedBundle = chineseControlBundle("unattended");
+  unattendedBundle.graphPlan.plan_hash = computePlanHash(unattendedBundle);
+  const unattendedDirectory = await mkdtemp(path.join(tmpdir(), "graph-contract-unattended-cli-"));
+  await mkdir(path.join(unattendedDirectory, "tasks"));
+  await mkdir(path.join(unattendedDirectory, "artifacts"));
+  await writeFile(path.join(unattendedDirectory, "graph-plan.json"), JSON.stringify(unattendedBundle.graphPlan));
+  await writeFile(path.join(unattendedDirectory, "agent-types.json"), JSON.stringify(unattendedBundle.agentTypes));
+  for (const task of unattendedBundle.tasks) await writeFile(path.join(unattendedDirectory, "tasks", `${task.task_id}.json`), JSON.stringify(task));
+  await writeFile(path.join(unattendedDirectory, "artifacts", "catalog.json"), JSON.stringify(unattendedBundle.artifactCatalog));
+  const unattendedOutput = execFileSync(process.execPath, [cli, "validate", unattendedDirectory, "--require-approval", "--json"], { encoding: "utf8" });
+  const unattended = JSON.parse(unattendedOutput);
+  assert.equal(unattended.control_mode, "unattended");
+  assert.equal(unattended.approval_required, false);
+  assert.equal(unattended.plan_hash, unattendedBundle.graphPlan.plan_hash);
 });
 
 test("compile throws a structured ContractError", () => {

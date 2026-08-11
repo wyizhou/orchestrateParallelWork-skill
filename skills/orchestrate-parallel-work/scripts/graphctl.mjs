@@ -12,6 +12,7 @@ import {
   loadBundle,
   resolveBareApproval,
   recordNodeFailure,
+  resolveControlMode,
   validateRuntimeRegistries,
 } from "./graph-core.mjs";
 
@@ -70,11 +71,11 @@ async function main() {
   const json = flags.has("--json");
 
   if (command === "validate") {
-    print(json ? { valid: true, plan_hash: compiled.hash, summary: compiled.summary, waves: compiled.topology.waves } : `valid ${compiled.hash}`, json);
+    print(json ? { valid: true, plan_hash: compiled.hash, control_mode: resolveControlMode(compiled.bundle.graphPlan), approval_required: resolveControlMode(compiled.bundle.graphPlan) === "approval", summary: compiled.summary, waves: compiled.topology.waves } : `valid ${compiled.hash}`, json);
     return 0;
   }
   if (command === "summary") {
-    print({ ...compiled.summary, waves: compiled.topology.waves }, true);
+    print({ ...compiled.summary, control_mode: resolveControlMode(compiled.bundle.graphPlan), approval_required: resolveControlMode(compiled.bundle.graphPlan) === "approval", waves: compiled.topology.waves }, true);
     return 0;
   }
   if (command === "hash") {

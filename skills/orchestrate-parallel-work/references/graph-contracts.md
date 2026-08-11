@@ -15,7 +15,7 @@ Use this run-directory layout so the compiler and Dashboard share one control pl
 ├── tasks/<task-id>.json
 ├── artifacts/catalog.json
 ├── artifact-payloads/<optional-structured-payload>.json
-├── approval.json
+├── approval.json                 # approval 模式需要；unattended 不伪造
 ├── artifact-registry.json
 ├── node-runs.json
 ├── run.json
@@ -26,7 +26,8 @@ Use this run-directory layout so the compiler and Dashboard share one control pl
 ```
 
 - `graph-plan.json` contains the immutable, approval-bound DAG identity, goal, capacity, Nodes, Edges, terminal outputs, and derived summary. Its canonical hash also covers `agent-types.json`, every Task Contract, and `artifacts/catalog.json`.
-- `approval.json` records the exact approved plan ID, version, and hash.
+- `control_mode` is hash-bound as `approval` or `unattended`; omission is interpreted as `approval` only for historical compatibility and is never written back into the old contract.
+- `approval.json` records the exact approved plan ID, version, and hash in approval mode. Unattended mode does not create an approved record.
 - `node-runs.json` records Agent instances, attempts, state transitions, input/output versions, and self-check evidence.
 - `artifact-registry.json` records actual immutable Artifact versions and provenance.
 - `events.ndjson` is an append-only factual event stream used by the Dashboard.
@@ -67,21 +68,23 @@ Every Node activation creates a fresh Agent Instance that is distinct from the C
 
 A retry or resumed attempt always creates a fresh Agent Instance and fresh zero-history launch evidence; identity reuse is rejected. Each Node has an approval-bound typed `retry_policy`; omission preserves the historical authored-contract hash while runtime compilation applies the defaults of three maximum attempts and two consecutive equivalent failures. Any explicitly declared retry policy remains part of the plan hash. Validator retries remain subject to the stricter fact-only and read-only rules in `validation.md`.
 
-Failures are classified as `retryable`, `non-retryable`, or `user-action-required` and receive a canonical SHA-256 fingerprint computed only from redacted normalized facts. Threshold or blocking failures place Node and Plan in `user_intervention_required`, pause affected descendants, and disable automatic dispatch. Audited actions are exactly `continue`, `revise`, `cancel`, and `corrective-input`; continue requires a recorded blocking-condition change and unchanged approved plan hash, while scope or contract changes require a new Plan version and approval.
+Failures are classified as `retryable`, `non-retryable`, or `user-action-required` and receive a canonical SHA-256 fingerprint computed only from redacted normalized facts. Threshold or blocking failures place Node and Plan in `user_intervention_required`, pause affected descendants, and disable automatic dispatch. Audited actions are exactly `continue`, `revise`, `cancel`, and `corrective-input`; continue requires a recorded blocking-condition change and unchanged control-mode-authorized plan hash, while scope or contract changes require a new Plan version and re-evaluation under the selected mode.
 
-The Artifact Catalog declares planned business outputs and validation evidence. Every contract has exactly one producer. A zero-consumer Artifact must be a declared terminal output or evidence output. Report total contracts together with separate delivery/evidence counts; before approval, actual Artifact count is zero. In lightweight mode, both gate contracts reference the same evidence output; do not create separate empty wrappers. Do not create an intermediate business Artifact unless an Edge, terminal delivery, recovery boundary, or audit requirement consumes it.
+The Artifact Catalog declares planned business outputs and validation evidence. Every contract has exactly one producer. A zero-consumer Artifact must be a declared terminal output or evidence output. Report total contracts together with separate delivery/evidence counts; before execution, actual Artifact count is zero. In lightweight mode, both gate contracts reference the same evidence output; do not create separate empty wrappers. Do not create an intermediate business Artifact unless an Edge, terminal delivery, recovery boundary, or audit requirement consumes it.
 
 Runtime Artifact versions are immutable. Record the producer Node/run/attempt/Agent, relative URI, file list, digest, status, timestamps, and validation evidence. A retry creates a new version. A changed accepted input version/digest makes transitive dependent results stale.
 
-## Bind approval to canonical content
+## Bind control mode and approval to canonical content
 
-Compute `plan_hash` from canonical Graph, Agent Type, Task, Artifact, scope, effect, validation-exception, and approved-capacity content while excluding timestamps, lifecycle status, and derived summary.
+Compute `plan_hash` from canonical control mode, Graph, Agent Type, Task, Artifact, scope, effect, validation-exception, and capacity content while excluding timestamps, lifecycle status, and derived summary. A missing historical `control_mode` stays absent from the projection so its original hash remains unchanged.
 
-Any material content change increments `plan_version`, changes the hash, invalidates approval, and returns to `awaiting_user_approval`. A runtime capacity reduction only shrinks waves; an increase beyond the approved capacity requires new approval.
+The caller may select `approval` or `unattended`; omission resolves to the fail-closed approval mode. Approval mode uses the exact current Plan ID/version/hash gate. Explicit unattended mode skips only that plan-approval gate and creates no fake approval record. It never relaxes host permissions, owned/forbidden scopes, external-effect authorization, capacity, fresh Agent identity, bounded retry and intervention, self-check gates, or independent Validators.
+
+For newly compiled plans, caller-provided natural-language goal, constraint, behavior, completion, and boundary descriptions contain Chinese. Protocol IDs, hashes, URIs, paths, commands, and other executable technical text are exempt. Any material content change increments `plan_version` and changes the hash; approval mode returns to `awaiting_user_approval`, while unattended mode retains its hash-bound mode but gains no authority over new scope or effects.
 
 ## Schedule deterministically
 
-Compute lexical-tie-broken, capacity-aware topological waves. Reserve one slot for the Coordinator, then bound each wave by remaining global capacity, Agent Type `max_instances`, dependencies, and write/effect conflicts. A Node is dependency-ready only when the exact plan is approved, every predecessor is accepted, and every required input Artifact version/digest is accepted. Keep every such overflow Node in `ready`; on each scheduler tick return only the deterministic capacity-fitting conflict-free subset for dispatch.
+Compute lexical-tie-broken, capacity-aware topological waves. Reserve one slot for the Coordinator, then bound each wave by remaining global capacity, Agent Type `max_instances`, dependencies, and write/effect conflicts. A Node is dependency-ready only when the plan is authorized by its bound control mode, every predecessor is accepted, and every required input Artifact version/digest is accepted. Keep every such overflow Node in `ready`; on each scheduler tick return only the deterministic capacity-fitting conflict-free subset for dispatch.
 
 Use:
 

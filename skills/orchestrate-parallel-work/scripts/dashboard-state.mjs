@@ -245,6 +245,8 @@ export async function loadSnapshot(runDir) {
   const effectiveCapacity = capacityKnown ? Math.min(15, platformCapacity, permissionCapacity) : null;
   const activeAgentIds = new Set(nodeRuns.filter((item) => item.status === "active").map((item) => item.agent_instance_id).filter(Boolean));
   if (nodeRunsRaw?.coordinator_agent_instance_id) activeAgentIds.add(nodeRunsRaw.coordinator_agent_instance_id);
+  const controlMode = graph.control_mode === "unattended" ? "unattended" : "approval";
+  const authorizationStatus = controlMode === "unattended" ? "approval_not_required" : (approval?.status ?? "awaiting_user_approval");
   return {
     revision: state.revision ?? run.revision ?? 0,
     updated_at: state.updated_at ?? run.updated_at ?? null,
@@ -252,6 +254,7 @@ export async function loadSnapshot(runDir) {
     run,
     state,
     approval,
+    control: { mode: controlMode, approval_required: controlMode === "approval", authorization_status: authorizationStatus },
     capacity: { hard_limit: 15, platform: platformCapacity, permission: permissionCapacity, effective: effectiveCapacity },
     counts: {
       agent_roles: agentTypes.length,
