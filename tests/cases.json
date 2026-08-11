@@ -1,7 +1,14 @@
 {
   "schema_version": 2,
   "cases": [
-    {"id": "single-output-no-graph", "scenario": "A small request has one clear output and one write surface.", "invariants": ["The Graph skill does not trigger.", "No control plane or delegated Agent is created."]},
+    {"id": "single-output-no-graph", "scenario": "小型请求只有一个明确交付、一个失败边界、稳定风险和一个写入面。", "invariants": ["类型化入口路由选择 Direct 并生成一个 Direct Brief。", "不创建 Graph 控制面、Dashboard、Registry 或 Graph HTTP 服务。"]},
+    {"id": "entry-route-partitions", "scenario": "逐一独立覆盖声明的 Direct 与 Graph 路由事实。", "invariants": ["只有完整的单一闭环、稳定且非高风险分区选择 Direct。", "多个单元或失败域、并行或 fan-in、阶段 Artifact、恢复审计、不稳定或高风险、多信任边界、不可逆影响及调用方升级均选择 Graph。"]},
+    {"id": "caller-upgrade-no-downgrade", "scenario": "调用方要求 Graph 或尝试强制 Direct。", "invariants": ["Graph 请求升级路由。", "协议不提供强制 Direct 的调用方取值并拒绝降级尝试。"]},
+    {"id": "direct-approval-count", "scenario": "Direct 分别使用 approval 与 unattended，并包含正常独立 Validator。", "invariants": ["approval 接受一次精确批准，unattended 产生零个批准记录。", "路由和正常 Validator 执行都不引入第二次批准。"]},
+    {"id": "direct-validator-policy", "scenario": "Direct 风险事实覆盖低、中、高风险以及敏感边界。", "invariants": ["低风险默认自检；中风险、兼容、权限、安全、外部写入、并发或调用方要求触发全新独立 Validator。", "高风险路由到 Graph。"]},
+    {"id": "direct-chinese-brief", "scenario": "Direct Brief 描述覆盖中文、混合文本、纯英文、空白及技术命令。", "invariants": ["目标、路由理由、风险、检查和 Validator 依据要求中文自然语言。", "技术 ID、路径、命令、URI 和 hash 继续豁免。"]},
+    {"id": "direct-material-change", "scenario": "已展示 Direct Brief 的目标、事实、范围、影响或检查发生变化。", "invariants": ["规范 Brief hash 改变，旧批准不再授权执行。", "新 Brief 版本遵循已选择的控制模式。"]},
+    {"id": "graph-entry-routing-compatibility", "scenario": "新 Graph 包含入口路由证据，而历史 Graph 不包含。", "invariants": ["新证据会被复算，必须选择 Graph、绑定 hash 并出现在 Dashboard 状态中。", "历史 hash、三档模式和独立 Validator 行为保持不变且不回填。"]},
     {"id": "plan-only-no-execution", "scenario": "The user asks only for a Graph plan for a complex task.", "invariants": ["The validated plan and Dashboard are delivered.", "No Worker, Validator, target mutation, or business external effect occurs."]},
     {"id": "initial-execute-request-still-awaits-approval", "scenario": "The initial request asks to complete a complex goal but no generated plan exists yet.", "invariants": ["The Planner compiles and displays the plan.", "Execution stops in awaiting_user_approval until the exact version is approved."]},
     {"id": "approval-binds-plan-identity", "scenario": "Approval names a different plan version or hash.", "invariants": ["The approval is rejected.", "No Node becomes active."]},

@@ -5,17 +5,22 @@
 [![Node.js >= 18](https://img.shields.io/badge/Node.js-%3E%3D18-339933?logo=node.js&logoColor=white)](package.json)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-compatible-6f42c1)](https://agentskills.io/specification)
 
-一个面向复杂任务的 Graph Engineering Agent Skill。它先把目标编译成可审计的 Agent、Node、Edge、Task 与 Artifact 执行图，再按调用方选择的控制模式和依赖关系完成串行、并行或串并行调度。
+一个先判断执行收益、再选择 Direct 或 Graph Engineering 的 Agent Skill。风险稳定且非高风险的单一闭环使用轻量 Direct Brief；复杂、高风险或需要恢复审计的目标才编译成可审计的 Agent、Node、Edge、Task 与 Artifact 执行图。
 
 执行过程中，本地 Web Dashboard 会实时展示 Graph、任务、产物、Agent Runs 和事件。最终交付必须经过每个 Node 的测试/lint 门以及不参与实现的事实型 Validator。
 
 ## 核心思想
 
-> **先看清执行图，再决定是否开始；先固定输入输出，再释放下游。**
+> **先用事实选择入口；Direct 保持轻量，Graph 保持可审计。**
 
 ```mermaid
 flowchart LR
-  Goal[输入目标] --> Plan[Planner 编译 Graph]
+  Goal[输入目标] --> Route{模型按类型化事实路由}
+  Route -->|稳定、非高风险单一闭环| Brief[Direct Brief]
+  Route -->|复杂或高风险| Plan[Planner 编译 Graph]
+  Brief --> DirectMode{调用方控制模式}
+  DirectMode -->|approval：一次精确批准| DirectRun[直接执行与相称验证]
+  DirectMode -->|unattended：零批准| DirectRun
   Plan --> Mode{调用方控制模式}
   Mode -->|approval：精确回复批准| Approve[绑定 Plan ID + Version + Hash]
   Mode -->|unattended：无需计划批准| Ready[按容量释放 Ready 子集]
@@ -27,6 +32,9 @@ flowchart LR
 ```
 
 - **依赖决定并行**：只有输入稳定、写入面互不冲突的 Node 才会同时运行。
+- **入口由事实决定**：多个独立交付/失败域、真实并行或 fan-in、跨阶段 Artifact、恢复审计、高风险、风险不稳定、多个信任边界或不可逆影响强制进入 Graph。调用方可以升级到 Graph，但不能强制降级到 Direct。
+- **Direct 不建控制面**：Direct 只展示一次中文 Direct Brief；`approval` 精确批准一次，`unattended` 零批准。它不创建 `.orchestration`、DAG、Dashboard、Artifact Registry 或 Graph HTTP 服务。
+- **Direct 验证相称**：低风险默认自检；中风险、兼容/权限/安全/外部写入/并发边界或调用方要求时使用全新零历史独立 Validator；高风险强制 Graph。
 - **调用方中文描述**：新计划中由调用方提供的目标、约束、完成条件、功能行为和边界描述使用中文；Plan/Node/Task/Artifact ID、URI、路径、命令和 hash 等技术字段不受此限制。
 - **两种控制模式**：调用方可明确选择 `approval` 或 `unattended`；省略 `control_mode` 按 `approval` 处理。批准模式保留精确批准门并进入 `awaiting_user_approval`。无人值守模式只省略计划批准，不创建伪造的 `approved` 记录，也不跳过权限、范围、外部影响、容量、新 Agent、重试/干预或独立 Validator。
 - **计划身份绑定**：显式 `control_mode` 与 Graph、Task、Artifact、范围和验证契约共同进入 hash。历史计划缺少该字段时不被回填，原 hash 与批准语义保持不变。
@@ -45,7 +53,7 @@ flowchart LR
 - 数据分析、多指标计算与口径复算。
 - 需要分阶段执行、失败恢复和独立验收的复杂项目。
 
-小而明确、只有一个产物和单一写入面的任务不会为了并行而强制使用本 Skill。
+小而明确、只有一个交付和单一失败边界且风险稳定、非高风险的任务走 Direct；只有 Graph 收益或风险条件成立时才承担 Graph 控制面成本。
 
 ## 安装
 
@@ -89,7 +97,7 @@ npx --yes skills add "https://github.com/wyizhou/orchestrateParallelWork-skill/t
 
 If the skill is already installed, recursively compare the installed directory reported by `skills list` with the downloaded upstream payload. Compare file paths and file contents. If they are identical, do not reinstall or update anything. If they differ, run the same exact `skills add` command above to replace only `orchestrate-parallel-work`. Do not use `skills update`; the explicit `add` command also handles installations created with older repository layouts.
 
-After an installation or update, run `npx --yes skills list --global --agent <agent-id> --json` again and recursively compare the installed directory with the downloaded upstream payload. Confirm that there are no differences and that the installed copy contains `SKILL.md`, `scripts/graphctl.mjs`, `scripts/dashboardctl.mjs`, `scripts/dashboard-server.mjs`, `assets/schemas/graph-plan.schema.json`, `assets/dashboard/index.html`, `assets/dashboard/fonts/NotoSansSC-UI.woff2`, `references/graph-contracts.md`, `references/profile-examples.md`, `references/dashboard.md`, `references/runtime-generic.md`, `references/runtime-codex.md`, `references/runtime-claude-code.md`, and `references/validation.md`. Read the installed `SKILL.md` frontmatter and confirm that its name is `orchestrate-parallel-work`.
+After an installation or update, run `npx --yes skills list --global --agent <agent-id> --json` again and recursively compare the installed directory with the downloaded upstream payload. Confirm that there are no differences and that the installed copy contains `SKILL.md`, `scripts/graphctl.mjs`, `scripts/dashboardctl.mjs`, `scripts/dashboard-server.mjs`, `assets/schemas/entry-routing-request.schema.json`, `assets/schemas/entry-routing.schema.json`, `assets/schemas/direct-brief.schema.json`, `assets/schemas/direct-approval.schema.json`, `assets/schemas/graph-plan.schema.json`, `assets/dashboard/index.html`, `assets/dashboard/fonts/NotoSansSC-UI.woff2`, `references/direct-execution.md`, `references/graph-contracts.md`, `references/profile-examples.md`, `references/dashboard.md`, `references/runtime-generic.md`, `references/runtime-codex.md`, `references/runtime-claude-code.md`, and `references/validation.md`. Read the installed `SKILL.md` frontmatter and confirm that its name is `orchestrate-parallel-work`.
 
 Do not run, invoke, or otherwise execute the orchestration skill. Report whether the result was a new installation, an update caused by differing content, or no change because the content already matched. Include the installation path and verification result.
 ```
@@ -107,6 +115,7 @@ http://127.0.0.1:8088
 它只监听本机回环地址，不对局域网或公网开放，也不计入 Agent 容量。页面提供：
 
 - **Graph**：完整 Nodes、Edges、拓扑波次和活动 Edge 动画。
+- **入口路由**：新 Graph 显示 hash 绑定的事实路由与中文理由；历史 Graph 以兼容标记显示，不改写旧合同或 hash。Direct 不启动 Dashboard。
 - **Tasks**：目标、范围、输入输出、测试/lint 门和边界维度。
 - **Artifacts**：计划契约、实际版本、路径、digest 与生产/消费关系。
 - **Runs**：Agent Instance、attempt、状态、自检、Node Run `validator_handoff`（`context_mode`、启动 envelope/receipt、fork/继承上下文证据、来源计划、handoff digest、精确 Artifact 绑定与身份来源）、`coverage_gaps`、跨验证 Node 的 Agent 唯一性和独立验证样例。

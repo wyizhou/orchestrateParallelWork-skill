@@ -122,6 +122,7 @@ try {
   assert.equal(await page.locator(".node").count(),6);
   assert.equal(await page.locator(".edge-label").count(),6);
   await page.getByText("Artifacts 已接受 · 交付 / 证据",{exact:true}).waitFor();
+  await page.locator("#summary").getByText("入口路由",{exact:true}).waitFor();
   assert.match(await page.locator("#summary").textContent(),/1 \/ 0/);
   assert.match(await page.locator(".node.active,.node.running").first().evaluate((node)=>getComputedStyle(node).animationName),/nodePulse/);
   await page.emulateMedia({reducedMotion:"reduce"});

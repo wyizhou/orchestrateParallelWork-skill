@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestrate-parallel-work.local/schemas/direct-brief.schema.json",
+  "title": "Direct Brief v1",
+  "type": "object",
+  "required": ["schema_version", "brief_id", "brief_version", "brief_hash", "control_mode", "status", "objective", "routing_request", "decision", "route_reasons", "risk_notes", "checks", "validator_mode", "validator_basis"],
+  "properties": {
+    "schema_version": { "const": "1.1" },
+    "brief_id": { "type": "string", "minLength": 1 },
+    "brief_version": { "type": "integer", "minimum": 1 },
+    "brief_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "control_mode": { "enum": ["approval", "unattended"] },
+    "status": { "enum": ["awaiting_user_approval", "ready_to_execute"] },
+    "objective": { "type": "string", "minLength": 1 },
+    "routing_request": { "$ref": "entry-routing-request.schema.json" },
+    "decision": { "const": "direct" },
+    "route_reasons": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "risk_notes": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "checks": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "validator_mode": { "enum": ["self-check", "independent"] },
+    "validator_basis": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+  },
+  "additionalProperties": false
+}

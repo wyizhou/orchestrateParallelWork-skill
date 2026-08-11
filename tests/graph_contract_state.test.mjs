@@ -23,6 +23,7 @@ import {
   createValidatorHandoff,
   createValidatorLaunchEnvelope,
   createExecutionState,
+  decideEntryRoute,
   effectiveCapacity,
   executionAuthorized,
   failureFingerprint,
@@ -393,6 +394,31 @@ test("canonical hash ignores lifecycle and derived fields but covers contracts",
   assert.equal(computePlanHash(bundle), hash);
   bundle.tasks[0].goal = "Changed goal";
   assert.notEqual(computePlanHash(bundle), hash);
+});
+
+test("optional Graph entry routing evidence is validated and hash-bound without changing historical plans", () => {
+  const historical = validBundle();
+  const historicalHash = computePlanHash(historical);
+  assert.equal(compileBundle(historical).hash, historicalHash);
+  assert.equal(Object.hasOwn(historical.graphPlan, "entry_routing"), false);
+  const routed = validBundle();
+  const request = {
+    schema_version: "1.1", selected_by: "model", caller_requested_route: "auto",
+    facts: {
+      deliverable_unit_count: 2, independent_failure_domain_count: 2, genuine_parallelism: true,
+      cross_stage_artifacts: true, recovery_or_long_term_audit_required: false,
+      risk_level: "medium", risk_assessment: "stable", trust_boundary_count: 1,
+      irreversible_effects: false, public_interface_compatibility: true,
+      permission_sensitive: false, security_sensitive: false, external_writes: false,
+      concurrency_or_idempotence: false, caller_requested_independent_validator: false,
+    },
+  };
+  routed.graphPlan.entry_routing = structuredClone(decideEntryRoute(request));
+  const compiled = compileBundle(routed);
+  assert.notEqual(compiled.hash, historicalHash);
+  const invalid = structuredClone(routed);
+  invalid.graphPlan.entry_routing.route_reasons = ["伪造的路由理由"];
+  assert.throws(() => compileBundle(invalid), ContractError);
 });
 
 test("legacy omitted retry policy preserves its hash while runtime compilation applies typed defaults", () => {

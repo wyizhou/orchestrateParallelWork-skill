@@ -7,6 +7,8 @@ export const HARD_AGENT_LIMIT = 15;
 export const DEFAULT_RETRY_POLICY = Object.freeze({ max_attempts: 3, consecutive_equivalent_failure_limit: 2 });
 export const FAILURE_CATEGORIES = Object.freeze(["retryable", "non-retryable", "user-action-required"]);
 export const CONTROL_MODES = Object.freeze(["approval", "unattended"]);
+export const ENTRY_ROUTES = Object.freeze(["direct", "graph"]);
+export const DIRECT_VALIDATOR_MODES = Object.freeze(["self-check", "independent"]);
 
 export const PLAN_TRANSITIONS = Object.freeze({
   draft: ["graph_validated", "cancelled"],
@@ -71,6 +73,194 @@ function validateChineseDescription(value, at, errors) {
   if (!HAN_TEXT.test(value) && !isTechnicalText(value)) {
     err(errors, "caller_description_language", at, "调用方自然语言描述必须包含中文；协议标识符、路径、命令和哈希等技术文本除外");
   }
+}
+
+const ROUTING_FACT_FIELDS = Object.freeze([
+  "deliverable_unit_count", "independent_failure_domain_count", "genuine_parallelism",
+  "cross_stage_artifacts", "recovery_or_long_term_audit_required", "risk_level",
+  "risk_assessment", "trust_boundary_count", "irreversible_effects",
+  "public_interface_compatibility", "permission_sensitive", "security_sensitive",
+  "external_writes", "concurrency_or_idempotence", "caller_requested_independent_validator",
+]);
+
+export function normalizeEntryRoutingRequest(request) {
+  if (!isObject(request)) throw new TypeError("entry routing request must be an object");
+  const allowed = new Set(["schema_version", "selected_by", "caller_requested_route", "facts"]);
+  if (Object.keys(request).some((key) => !allowed.has(key))) throw new TypeError("entry routing request contains unsupported fields");
+  if (request.schema_version !== SCHEMA_VERSION) throw new TypeError(`schema_version must be ${SCHEMA_VERSION}`);
+  if (request.selected_by !== "model") throw new TypeError("entry route selection must be model-owned");
+  if (!["auto", "graph"].includes(request.caller_requested_route)) throw new TypeError("caller_requested_route must be auto or graph; callers cannot force direct execution");
+  if (!isObject(request.facts)) throw new TypeError("entry routing facts must be an object");
+  if (Object.keys(request.facts).some((key) => !ROUTING_FACT_FIELDS.includes(key))) throw new TypeError("entry routing facts contain unsupported fields");
+  const facts = { ...request.facts };
+  for (const field of ["deliverable_unit_count", "independent_failure_domain_count"]) {
+    if (!Number.isInteger(facts[field]) || facts[field] < 1) throw new TypeError(`facts.${field} must be a positive integer`);
+  }
+  if (!Number.isInteger(facts.trust_boundary_count) || facts.trust_boundary_count < 0) throw new TypeError("facts.trust_boundary_count must be a non-negative integer");
+  for (const field of ROUTING_FACT_FIELDS.filter((field) => !["deliverable_unit_count", "independent_failure_domain_count", "trust_boundary_count", "risk_level", "risk_assessment"].includes(field))) {
+    if (typeof facts[field] !== "boolean") throw new TypeError(`facts.${field} must be boolean`);
+  }
+  if (!RISK_LEVELS.has(facts.risk_level)) throw new TypeError("facts.risk_level must be low, medium, or high");
+  if (!["stable", "ambiguous-or-changing"].includes(facts.risk_assessment)) throw new TypeError("facts.risk_assessment must be stable or ambiguous-or-changing");
+  return { schema_version: SCHEMA_VERSION, selected_by: "model", caller_requested_route: request.caller_requested_route, facts };
+}
+
+export function decideEntryRoute(request) {
+  const normalized = normalizeEntryRoutingRequest(request);
+  const facts = normalized.facts;
+  const graphTriggers = [];
+  if (facts.deliverable_unit_count > 1) graphTriggers.push("多个独立交付单元");
+  if (facts.independent_failure_domain_count > 1) graphTriggers.push("多个独立失败域或重试单元");
+  if (facts.genuine_parallelism) graphTriggers.push("存在真实并行或 fan-in");
+  if (facts.cross_stage_artifacts) graphTriggers.push("存在跨阶段 Artifact");
+  if (facts.recovery_or_long_term_audit_required) graphTriggers.push("需要恢复或长期审计");
+  if (facts.risk_level === "high") graphTriggers.push("风险等级为高");
+  if (facts.risk_assessment === "ambiguous-or-changing") graphTriggers.push("风险含糊或仍在变化");
+  if (facts.trust_boundary_count > 1) graphTriggers.push("跨越多个信任边界");
+  if (facts.irreversible_effects) graphTriggers.push("包含不可逆影响");
+  if (normalized.caller_requested_route === "graph") graphTriggers.push("调用方要求升级到 Graph");
+  const validatorTriggers = [];
+  if (facts.risk_level === "medium") validatorTriggers.push("风险等级为中");
+  if (facts.public_interface_compatibility) validatorTriggers.push("涉及公共接口兼容");
+  if (facts.permission_sensitive) validatorTriggers.push("涉及权限敏感边界");
+  if (facts.security_sensitive) validatorTriggers.push("涉及安全敏感边界");
+  if (facts.external_writes) validatorTriggers.push("包含外部写入");
+  if (facts.concurrency_or_idempotence) validatorTriggers.push("涉及并发或幂等");
+  if (facts.caller_requested_independent_validator) validatorTriggers.push("调用方要求独立验证");
+  const route = graphTriggers.length ? "graph" : "direct";
+  return Object.freeze({
+    schema_version: SCHEMA_VERSION,
+    selected_by: "model",
+    caller_requested_route: normalized.caller_requested_route,
+    facts: Object.freeze({ ...facts }),
+    route,
+    validator_mode: route === "graph" ? "graph" : validatorTriggers.length ? "independent" : "self-check",
+    route_reasons: Object.freeze(route === "graph" ? graphTriggers : ["单一交付、单一失败边界、无真实并行或阶段 Artifact，且风险稳定"]),
+    validator_basis: Object.freeze(route === "graph" ? ["Graph 按执行档位保留独立 Validator"] : validatorTriggers.length ? validatorTriggers : ["低风险直接任务默认使用任务自检"]),
+  });
+}
+
+function directBriefProjection(brief) {
+  const projection = structuredClone(brief ?? {});
+  delete projection.brief_hash;
+  delete projection.status;
+  delete projection.created_at;
+  delete projection.updated_at;
+  return projection;
+}
+
+export function computeDirectBriefHash(brief) {
+  return `sha256:${createHash("sha256").update(stableStringify(directBriefProjection(brief))).digest("hex")}`;
+}
+
+export function validateDirectBrief(brief) {
+  const errors = [];
+  if (!isObject(brief)) return { valid: false, errors: [{ code: "type", path: "directBrief", message: "must be an object" }] };
+  const allowed = new Set(["schema_version", "brief_id", "brief_version", "brief_hash", "control_mode", "status", "objective", "routing_request", "decision", "route_reasons", "risk_notes", "checks", "validator_mode", "validator_basis"]);
+  for (const key of Object.keys(brief)) if (!allowed.has(key)) err(errors, "direct_brief", `directBrief.${key}`, "unsupported Direct Brief field");
+  if (brief.schema_version !== SCHEMA_VERSION) err(errors, "schema_version", "directBrief.schema_version", `must be ${SCHEMA_VERSION}`);
+  if (!isNonEmpty(brief.brief_id)) err(errors, "required", "directBrief.brief_id", "is required");
+  if (!Number.isInteger(brief.brief_version) || brief.brief_version < 1) err(errors, "required", "directBrief.brief_version", "must be a positive integer");
+  if (!Object.hasOwn(brief, "control_mode")) err(errors, "required", "directBrief.control_mode", "is required for every Direct Brief");
+  let mode;
+  try { mode = resolveControlMode(brief); } catch (error) { err(errors, "control_mode", "directBrief.control_mode", error.message); }
+  validateChineseDescription(brief.objective, "directBrief.objective", errors);
+  let decision;
+  try { decision = decideEntryRoute(brief.routing_request); } catch (error) { err(errors, "entry_routing", "directBrief.routing_request", error.message); }
+  if (brief.decision !== "direct" || decision?.route !== "direct") err(errors, "entry_routing", "directBrief.decision", "Direct Brief is only valid when factual routing selects direct");
+  if (!DIRECT_VALIDATOR_MODES.includes(brief.validator_mode) || brief.validator_mode !== decision?.validator_mode) err(errors, "direct_validator", "directBrief.validator_mode", "must match the factual Direct validator policy");
+  for (const field of ["route_reasons", "risk_notes", "checks", "validator_basis"]) {
+    if (!Array.isArray(brief[field]) || brief[field].length === 0) err(errors, "required", `directBrief.${field}`, "must contain at least one description");
+    else for (const [index, value] of brief[field].entries()) validateChineseDescription(value, `directBrief.${field}[${index}]`, errors);
+  }
+  if (decision && stableStringify(brief.route_reasons) !== stableStringify(decision.route_reasons)) err(errors, "entry_routing", "directBrief.route_reasons", "must equal the deterministic routing reasons");
+  if (decision && stableStringify(brief.validator_basis) !== stableStringify(decision.validator_basis)) err(errors, "direct_validator", "directBrief.validator_basis", "must equal the deterministic validator basis");
+  const expectedStatus = mode === "unattended" ? "ready_to_execute" : "awaiting_user_approval";
+  if (brief.status !== expectedStatus) err(errors, "direct_status", "directBrief.status", `must be ${expectedStatus} for ${mode ?? "the selected"} mode`);
+  const hash = computeDirectBriefHash(brief);
+  if (brief.brief_hash !== hash) err(errors, "direct_hash", "directBrief.brief_hash", "must match the canonical Direct Brief hash");
+  return { valid: errors.length === 0, errors, hash, decision };
+}
+
+export function createDirectBrief(input) {
+  if (!isObject(input)) throw new TypeError("Direct Brief input must be an object");
+  const allowed = new Set(["brief_id", "brief_version", "control_mode", "objective", "routing_request", "risk_notes", "checks"]);
+  if (Object.keys(input).some((key) => !allowed.has(key))) throw new TypeError("Direct Brief input contains unsupported fields");
+  const decision = decideEntryRoute(input.routing_request);
+  if (decision.route !== "direct") throw new TypeError("factual routing selected Graph; a Direct Brief cannot be created");
+  const controlMode = input.control_mode ?? "approval";
+  if (!CONTROL_MODES.includes(controlMode)) throw new TypeError("control_mode must be exactly approval or unattended");
+  const brief = {
+    schema_version: SCHEMA_VERSION,
+    brief_id: input.brief_id,
+    brief_version: input.brief_version,
+    control_mode: controlMode,
+    status: controlMode === "approval" ? "awaiting_user_approval" : "ready_to_execute",
+    objective: input.objective,
+    routing_request: normalizeEntryRoutingRequest(input.routing_request),
+    decision: "direct",
+    route_reasons: [...decision.route_reasons],
+    risk_notes: input.risk_notes,
+    checks: input.checks,
+    validator_mode: decision.validator_mode,
+    validator_basis: [...decision.validator_basis],
+  };
+  brief.brief_hash = computeDirectBriefHash(brief);
+  const validated = validateDirectBrief(brief);
+  if (!validated.valid) throw new ContractError(validated.errors);
+  return brief;
+}
+
+export function validateDirectApproval(approval) {
+  const errors = [];
+  const allowed = new Set(["schema_version", "brief_id", "brief_version", "brief_hash", "status", "approved_by", "approved_at"]);
+  if (!isObject(approval)) return { valid: false, errors: [{ code: "type", path: "directApproval", message: "must be an object" }] };
+  for (const key of Object.keys(approval)) if (!allowed.has(key)) err(errors, "direct_approval", `directApproval.${key}`, "unsupported Direct approval field");
+  if (approval.schema_version !== SCHEMA_VERSION) err(errors, "schema_version", "directApproval.schema_version", `must be ${SCHEMA_VERSION}`);
+  if (!isNonEmpty(approval.brief_id)) err(errors, "required", "directApproval.brief_id", "is required");
+  if (!Number.isInteger(approval.brief_version) || approval.brief_version < 1) err(errors, "required", "directApproval.brief_version", "must be a positive integer");
+  if (!SHA256_PATTERN.test(approval.brief_hash ?? "")) err(errors, "direct_hash", "directApproval.brief_hash", "must be a canonical SHA-256 digest");
+  if (approval.status !== "approved") err(errors, "direct_approval", "directApproval.status", "must be approved");
+  if (!isNonEmpty(approval.approved_by)) err(errors, "required", "directApproval.approved_by", "is required");
+  if (!isNonEmpty(approval.approved_at) || Number.isNaN(Date.parse(approval.approved_at))) err(errors, "required", "directApproval.approved_at", "must be an ISO date-time");
+  return { valid: errors.length === 0, errors };
+}
+
+export function directApprovalMatches(approval, brief) {
+  return validateDirectApproval(approval).valid
+    && approval.brief_id === brief?.brief_id
+    && approval.brief_version === brief?.brief_version
+    && brief?.brief_hash === computeDirectBriefHash(brief)
+    && approval.brief_hash === brief.brief_hash;
+}
+
+export function resolveDirectApproval(reply, candidates, { approvedBy = "user", approvedAt = new Date().toISOString() } = {}) {
+  if (reply !== "批准") throw new Error("Direct approval reply must be the exact token 批准");
+  if (!Array.isArray(candidates) || candidates.length !== 1) throw new Error("Direct approval requires exactly one current displayed Direct Brief candidate");
+  const candidate = candidates[0];
+  const brief = candidate?.directBrief ?? candidate;
+  const validation = validateDirectBrief(brief);
+  if (!validation.valid) throw new ContractError(validation.errors);
+  if (resolveControlMode(brief) === "unattended") throw new Error("unattended Direct execution does not accept or create approval records");
+  if (candidate?.approval) throw new Error("Direct Brief already has an approval record; normal execution accepts approval only once");
+  const approval = {
+    schema_version: SCHEMA_VERSION,
+    brief_id: brief.brief_id,
+    brief_version: brief.brief_version,
+    brief_hash: validation.hash,
+    status: "approved",
+    approved_by: approvedBy,
+    approved_at: approvedAt,
+  };
+  const approvalValidation = validateDirectApproval(approval);
+  if (!approvalValidation.valid) throw new ContractError(approvalValidation.errors);
+  return approval;
+}
+
+export function directExecutionAuthorized(brief, approval) {
+  const validation = validateDirectBrief(brief);
+  if (!validation.valid) return false;
+  return resolveControlMode(brief) === "unattended" || directApprovalMatches(approval, brief);
 }
 
 function validateCallerDescriptions(bundle, errors) {
@@ -483,6 +673,24 @@ function validateBasicDocuments(bundle, errors) {
   }
   if (graphPlan?.capacity?.hard_limit !== HARD_AGENT_LIMIT) err(errors, "capacity", "graphPlan.capacity.hard_limit", `must equal ${HARD_AGENT_LIMIT}`);
   try { resolveControlMode(graphPlan); } catch (error) { err(errors, "control_mode", "graphPlan.control_mode", error.message); }
+  if (Object.hasOwn(graphPlan ?? {}, "entry_routing")) {
+    const routing = graphPlan.entry_routing;
+    const allowed = new Set(["schema_version", "selected_by", "caller_requested_route", "facts", "route", "validator_mode", "route_reasons", "validator_basis"]);
+    if (!isObject(routing)) err(errors, "entry_routing", "graphPlan.entry_routing", "must be an object");
+    else {
+      for (const key of Object.keys(routing)) if (!allowed.has(key)) err(errors, "entry_routing", `graphPlan.entry_routing.${key}`, "unsupported entry routing field");
+      try {
+        const decision = decideEntryRoute({ schema_version: routing.schema_version, selected_by: routing.selected_by, caller_requested_route: routing.caller_requested_route, facts: routing.facts });
+        if (decision.route !== "graph" || routing.route !== "graph") err(errors, "entry_routing", "graphPlan.entry_routing.route", "a Graph plan requires factual routing to select graph");
+        if (routing.validator_mode !== "graph") err(errors, "entry_routing", "graphPlan.entry_routing.validator_mode", "Graph routing must use the Graph validator policy");
+        if (stableStringify(routing.route_reasons) !== stableStringify(decision.route_reasons)) err(errors, "entry_routing", "graphPlan.entry_routing.route_reasons", "must equal the deterministic routing reasons");
+        if (stableStringify(routing.validator_basis) !== stableStringify(decision.validator_basis)) err(errors, "entry_routing", "graphPlan.entry_routing.validator_basis", "must equal the deterministic validator basis");
+        for (const field of ["route_reasons", "validator_basis"]) for (const [index, value] of list(routing[field]).entries()) validateChineseDescription(value, `graphPlan.entry_routing.${field}[${index}]`, errors);
+      } catch (error) {
+        err(errors, "entry_routing", "graphPlan.entry_routing", error.message);
+      }
+    }
+  }
   try {
     const actual = effectiveCapacity(graphPlan?.capacity);
     if (graphPlan?.capacity?.effective_capacity !== actual) err(errors, "capacity", "graphPlan.capacity.effective_capacity", `must equal min(hard,runtime,permission) = ${actual}`);

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestrate-parallel-work.local/schemas/direct-approval.schema.json",
+  "title": "Direct Approval v1",
+  "type": "object",
+  "required": ["schema_version", "brief_id", "brief_version", "brief_hash", "status", "approved_by", "approved_at"],
+  "properties": {
+    "schema_version": { "const": "1.1" },
+    "brief_id": { "type": "string", "minLength": 1 },
+    "brief_version": { "type": "integer", "minimum": 1 },
+    "brief_hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "status": { "const": "approved" },
+    "approved_by": { "type": "string", "minLength": 1 },
+    "approved_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

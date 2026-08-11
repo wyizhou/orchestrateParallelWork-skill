@@ -27,6 +27,10 @@ SCHEMAS = (
     "approval.schema.json",
     "artifact-catalog.schema.json",
     "artifact-registry.schema.json",
+    "direct-approval.schema.json",
+    "direct-brief.schema.json",
+    "entry-routing.schema.json",
+    "entry-routing-request.schema.json",
     "graph-plan.schema.json",
     "node-run-registry.schema.json",
     "task-contract.schema.json",
@@ -55,6 +59,7 @@ REQUIRED = (
     SKILL / "references" / "graph-contracts.md",
     SKILL / "references" / "profile-examples.md",
     SKILL / "references" / "dashboard.md",
+    SKILL / "references" / "direct-execution.md",
     SKILL / "references" / "runtime-generic.md",
     SKILL / "references" / "runtime-codex.md",
     SKILL / "references" / "runtime-claude-code.md",
@@ -63,6 +68,13 @@ REQUIRED = (
 
 CASE_IDS = {
     "single-output-no-graph",
+    "entry-route-partitions",
+    "caller-upgrade-no-downgrade",
+    "direct-approval-count",
+    "direct-validator-policy",
+    "direct-chinese-brief",
+    "direct-material-change",
+    "graph-entry-routing-compatibility",
     "plan-only-no-execution",
     "initial-execute-request-still-awaits-approval",
     "approval-binds-plan-identity",
@@ -267,14 +279,14 @@ def main() -> int:
     validate_readme(readme, errors)
     validate_cases(errors)
     validate_schemas(errors)
-    require(skill, ("awaiting_user_approval", "plan_hash", "effective_capacity = min(15", "graphctl.mjs", "dashboard-server.mjs", "profile-examples.md", "Validator"), "SKILL.md", errors)
+    require(skill, ("Direct Brief", "entry-routing.schema.json", "awaiting_user_approval", "plan_hash", "effective_capacity = min(15", "graphctl.mjs", "dashboard-server.mjs", "profile-examples.md", "Validator"), "SKILL.md", errors)
     for literal in ("AGENTS.md", "CLAUDE.md", "fork_turns", "isolation: worktree"):
         if literal in f"{skill}\n{generic}":
             errors.append(f"generic core contains platform-specific literal: {literal}")
     require(codex, ("AGENTS.md", "fork_turns", "runtime-generic.md"), "Codex adapter", errors)
     require(claude, ("CLAUDE.md", "Agent tool", "isolation: worktree", "runtime-generic.md"), "Claude adapter", errors)
     require(validation, ("test gate", "lint gate", "fact-only", "Expected fact", "Observed fact", "boundary_dimensions", "validation_observations"), "validation reference", errors)
-    require(graph_core, ("HARD_AGENT_LIMIT = 15", "computePlanHash", "validateBundle", "validateValidatorBrief", "readyNodeIds"), "graph-core.mjs", errors)
+    require(graph_core, ("HARD_AGENT_LIMIT = 15", "decideEntryRoute", "createDirectBrief", "computePlanHash", "validateBundle", "validateValidatorBrief", "readyNodeIds"), "graph-core.mjs", errors)
     require(dashboard_server, ('const HOST = "127.0.0.1"', "const DEFAULT_PORT = 8088", "GET", "HEAD", "text/event-stream"), "dashboard-server.mjs", errors)
     require(dashboard_css, ("prefers-reduced-motion", "stroke-dasharray", "stroke-dashoffset", "@keyframes producing", "@keyframes flowing", "@keyframes nodePulse"), "Dashboard CSS", errors)
     require(dashboard_js, ("createElementNS", "EventSource", "setInterval", "textContent"), "Dashboard app", errors)

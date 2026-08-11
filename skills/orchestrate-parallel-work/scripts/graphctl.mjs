@@ -4,6 +4,8 @@ import path from "node:path";
 import process from "node:process";
 import {
   compileBundle,
+  createDirectBrief,
+  decideEntryRoute,
   applyInterventionAction,
   createAgentHandoff,
   createAgentLaunchEnvelope,
@@ -11,13 +13,19 @@ import {
   createValidatorLaunchEnvelope,
   loadBundle,
   resolveBareApproval,
+  resolveDirectApproval,
   recordNodeFailure,
   resolveControlMode,
   validateRuntimeRegistries,
+  validateDirectBrief,
 } from "./graph-core.mjs";
 
 function usage() {
   return `Usage:
+  node graphctl.mjs route-entry <routing-request-file> [--json]
+  node graphctl.mjs direct-brief <direct-brief-input-file> [--json]
+  node graphctl.mjs validate-direct-brief <direct-brief-file> [--json]
+  node graphctl.mjs resolve-direct-approval <direct-brief-file> --reply <exact-token> --approved-by <identity> [--approved-at <iso-time>]
   node graphctl.mjs validate <plan-directory> [--require-approval] [--json]
   node graphctl.mjs summary <plan-directory> [--json]
   node graphctl.mjs hash <plan-directory>
@@ -65,10 +73,34 @@ async function main() {
     process.stdout.write(`${usage()}\n`);
     return flags.has("--help") ? 0 : command ? 0 : 2;
   }
+  const json = flags.has("--json");
+  if (command === "route-entry") {
+    print(decideEntryRoute(await readJson(path.resolve(directoryValue))), true);
+    return 0;
+  }
+  if (command === "direct-brief") {
+    print(createDirectBrief(await readJson(path.resolve(directoryValue))), true);
+    return 0;
+  }
+  if (command === "validate-direct-brief") {
+    const result = validateDirectBrief(await readJson(path.resolve(directoryValue)));
+    if (!result.valid) {
+      const error = new Error("Direct Brief is invalid");
+      error.errors = result.errors;
+      throw error;
+    }
+    print(json ? { valid: true, brief_hash: result.hash, route: result.decision.route, validator_mode: result.decision.validator_mode } : `valid ${result.hash}`, json);
+    return 0;
+  }
+  if (command === "resolve-direct-approval") {
+    const reply = flags.get("--reply"), approvedBy = flags.get("--approved-by");
+    if (reply === undefined || !approvedBy) throw new Error("resolve-direct-approval requires an exact reply and approving identity");
+    print(resolveDirectApproval(reply, [await readJson(path.resolve(directoryValue))], { approvedBy, approvedAt: flags.get("--approved-at") ?? new Date().toISOString() }), true);
+    return 0;
+  }
   const directory = path.resolve(directoryValue);
   const bundle = await loadBundle(directory);
   const compiled = compileBundle(bundle, { requireApproval: flags.has("--require-approval") || ["agent-launch-envelope", "agent-handoff", "validator-launch-envelope", "validator-handoff", "retry-decision", "intervention-action"].includes(command) });
-  const json = flags.has("--json");
 
   if (command === "validate") {
     print(json ? { valid: true, plan_hash: compiled.hash, control_mode: resolveControlMode(compiled.bundle.graphPlan), approval_required: resolveControlMode(compiled.bundle.graphPlan) === "approval", summary: compiled.summary, waves: compiled.topology.waves } : `valid ${compiled.hash}`, json);

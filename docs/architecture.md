@@ -4,16 +4,23 @@
 
 ## 1. 系统边界
 
-项目由四层组成：
+项目由五层组成：
 
-1. **Skill 指令层**：`SKILL.md` 让 Planner 根据目标、风险和运行时能力设计执行图。
-2. **契约与编译层**：JSON Schema 和 `graphctl.mjs` 校验 Graph、Task、Artifact、控制模式、适用的批准记录及运行状态。
-3. **执行控制面**：Coordinator 按 DAG 释放 Node，登记不可变 Artifact，并维护状态与事件。
-4. **可视化层**：只读 localhost Dashboard 从落地控制面生成实时页面。
+1. **入口路由层**：模型把请求归一化为类型化事实，纯函数选择 Direct 或 Graph。
+2. **Skill 指令层**：`SKILL.md` 规定 Direct Brief 或 Graph 规划执行规则。
+3. **契约与编译层**：JSON Schema 和 `graphctl.mjs` 校验 Direct Brief、Graph、Task、Artifact、控制模式、适用的批准记录及运行状态。
+4. **执行控制面**：仅 Graph 路径由 Coordinator 按 DAG 释放 Node，登记不可变 Artifact，并维护状态与事件。
+5. **可视化层**：仅 Graph 路径启动只读 localhost Dashboard，从落地控制面生成实时页面。
 
-`graphctl` 不生成计划，也不替 Planner 做任务拆解。它只提供确定性校验，从而保留 Skill 根据具体任务动态规划的能力。
+`graphctl` 不替 Planner 做任务拆解。它提供确定性入口路由、Direct Brief 构造/校验和 Graph 合同校验；所有命令只读，不创建控制面或启动服务。
 
-## 2. 控制面目录
+## 2. 入口路由与 Direct Brief
+
+`entry-routing-request.schema.json` 冻结模型选择所依据的事实，`entry-routing.schema.json` 冻结确定性决定。调用方路由字段只允许 `auto` 或升级用的 `graph`，不存在强制 `direct` 的协议值。多个交付或失败域、真实并行/fan-in、跨阶段 Artifact、恢复/长期审计、高风险、风险含糊或变化中、多个信任边界及不可逆影响都会确定性地产生 Graph 路由。
+
+Direct 只适用于风险稳定、非高风险的单一闭环。`direct-brief.schema.json` 绑定目标、控制模式、完整路由事实、中文理由、风险、检查和 Validator 依据。approval 模式只接受一次精确 `批准`；unattended 不创建批准记录。低风险 Direct 默认自检，中风险或兼容、权限、安全、外部写入、并发/幂等边界触发独立零历史只读 Validator，高风险升级 Graph。Direct 不创建本节下方的任何 Graph 控制面资源。
+
+## 3. 控制面目录
 
 每次运行使用独立目录：
 
@@ -36,7 +43,7 @@
 
 计划文件参与 canonical hash；运行状态不参与。`events.ndjson` 是追加式事实流，`state.json` 是最后写入的单调 revision 标记。Dashboard 生命周期文件不改变业务计划身份。
 
-## 3. Graph Contract Schema 1.1
+## 4. Graph Contract Schema 1.1
 
 ### Graph
 
@@ -50,6 +57,8 @@ Graph 是有向无环图：
 编译器拒绝循环、悬空引用、端口不匹配、重复生产者、孤立 Node、缺失输入以及无序写入冲突。
 
 新计划显式写入 `control_mode: "approval" | "unattended"`，该字段参与 canonical hash。运行时把缺字段解析为 `approval`，但不会把默认值写回历史合同，因此旧 hash 和旧批准仍保持原语义。调用方自然语言描述字段要求包含中文；协议标识符、URI、路径、命令和 hash 等技术字段明确豁免。
+
+新 Graph 还写入可选的 `entry_routing`，编译器复算路由并要求结果为 `graph`；该证据参与 canonical hash。历史 Graph 缺少字段时不回填，继续保持原 hash、三档规则和独立 Validator。
 
 ### 执行档位
 
@@ -86,7 +95,7 @@ Artifact Catalog 是计划，Artifact Registry 是实际交付。每个实际版
 
 每个 Node 的类型化 `retry_policy` 进入批准 hash，缺省值为最多 3 个 attempt 和连续 2 次等价失败。失败先归类，再以脱敏规范事实计算指纹；只有 retryable 且未到两类阈值时才自动重试。其余失败使 Node/Plan 进入 `user_intervention_required` 并暂停后代。continue 只适用于 plan ID/version/hash 不变且已记录阻塞条件改变的情况，并总是创建新 Agent、新 attempt 和零历史启动证据；合同或范围改变必须产生新 Plan version。Artifact 历史不被覆盖。
 
-## 4. 控制模式、批准与调度
+## 5. 控制模式、批准与调度
 
 规范化 hash 覆盖 `control_mode`、Graph、Agent Types、Tasks、Artifact Catalog、范围、外部影响和验证例外。`approval` 是缺省且失败关闭的模式：只有一个当前不可变计划处于 `awaiting_user_approval` 时，精确回复 `批准` 才会记录匹配的 Plan ID、版本和 hash；空白、标点、同义词、多个候选、陈旧身份或非等待状态都失败关闭。
 
@@ -100,7 +109,7 @@ effective_capacity = min(15, runtime_capacity, permission_capacity)
 
 容量包含 Coordinator、Worker 和 Validator，不包含 Dashboard，并为 Coordinator 保留一个位置。编译器展示的波次和运行时 dispatch 都由依赖、写入/影响冲突、剩余全局容量、`agent_type_id.max_instances` 与 Node ID 字典序共同决定。依赖和 Artifact 已满足但本 tick 装不下的 Node 保持 `ready`；启动器只接收确定性的容量适配子集。有效容量为1时没有独立 Node Agent 的位置，而每个档位都要求独立 Validator，因此编译/启动失败关闭，不声称 Coordinator-local 或委派执行。
 
-## 5. 交付与独立验证
+## 6. 交付与独立验证
 
 每个 Node 必须提交测试与 lint 的原始证据。测试不适用时只能使用计划中已声明并由控制模式授权的等价检查。
 
@@ -115,7 +124,7 @@ expected fact / observed fact / status / evidence reference
 
 缺少分区、样例数不足、存在失败样例或 `coverage_gaps` 非空时，Validator Run 不能进入 accepted。
 
-## 6. Dashboard 与生命周期
+## 7. Dashboard 与生命周期
 
 Dashboard 使用 Node.js 内置 HTTP 模块，固定绑定 `127.0.0.1`，默认端口 `8088`，不提供远程监听配置。它只读取控制面，不启动 Agent，也不修改计划。
 
@@ -131,7 +140,7 @@ Dashboard 使用 Node.js 内置 HTTP 模块，固定绑定 `127.0.0.1`，默认�
 
 终态运行可以以后重新启动 Dashboard 进行只读复查，此时不会再次自动退出。
 
-## 7. 平台适配
+## 8. 平台适配
 
 通用核心不绑定某个模型或推理等级。运行时适配只负责把能力发现、上下文交接、权限、委派和隔离映射到宿主平台：
 
@@ -141,7 +150,7 @@ Dashboard 使用 Node.js 内置 HTTP 模块，固定绑定 `127.0.0.1`，默认�
 
 无法确认并发或隔离能力时，Skill 安全降级为串行协调。
 
-## 8. 验证入口
+## 9. 验证入口
 
 ```bash
 npm test

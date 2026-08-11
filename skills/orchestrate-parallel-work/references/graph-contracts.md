@@ -25,8 +25,9 @@ Use this run-directory layout so the compiler and Dashboard share one control pl
 └── dashboard.log
 ```
 
-- `graph-plan.json` contains the immutable, approval-bound DAG identity, goal, capacity, Nodes, Edges, terminal outputs, and derived summary. Its canonical hash also covers `agent-types.json`, every Task Contract, and `artifacts/catalog.json`.
+- `graph-plan.json` contains the immutable, approval-bound DAG identity, optional model-owned `entry_routing` evidence, goal, capacity, Nodes, Edges, terminal outputs, and derived summary. Its canonical hash also covers `agent-types.json`, every Task Contract, and `artifacts/catalog.json`.
 - `control_mode` is hash-bound as `approval` or `unattended`; omission is interpreted as `approval` only for historical compatibility and is never written back into the old contract.
+- New Graph plans include the complete deterministic `entry_routing` decision and Chinese reasons. The compiler recomputes it and requires `route: "graph"`. Historical plans may omit it; omission remains absent from the hash projection.
 - `approval.json` records the exact approved plan ID, version, and hash in approval mode. Unattended mode does not create an approved record.
 - `node-runs.json` records Agent instances, attempts, state transitions, input/output versions, and self-check evidence.
 - `artifact-registry.json` records actual immutable Artifact versions and provenance.

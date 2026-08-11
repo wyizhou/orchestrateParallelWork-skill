@@ -27,6 +27,7 @@ test("loadSnapshot aggregates landed files, counts capacity, and ignores partial
   assert.deepEqual(value.counts,{agent_roles:2,agent_instances:2,nodes:2,edges:1,tasks:2,planned_artifacts:2,planned_deliverables:1,planned_evidence:1,generated_artifacts:1,generated_deliverables:1,generated_evidence:0});
   assert.equal(value.capacity.effective,6);
   assert.deepEqual(value.control,{mode:"approval",approval_required:true,authorization_status:"awaiting_user_approval"});
+  assert.deepEqual(value.routing,{route:"graph",route_reasons:["历史 Graph 计划未记录入口路由证据"],validator_mode:"graph",historical:true});
   assert.equal(value.graph.edges[0].status,"flowing");
   assert.equal(value.graph.nodes[0].test_status,"passed");
   assert.equal(value.graph.nodes[0].lint_status,"passed");
@@ -41,6 +42,16 @@ test("loadSnapshot aggregates landed files, counts capacity, and ignores partial
   assert.equal(value.node_runs[0].agent_audit.handoff_digest,`sha256:${"c".repeat(64)}`);
   assert.equal(value.events.length,1);
   assert.deepEqual(value.issues,[]);
+});
+
+test("dashboard exposes hash-bound Graph entry routing without changing it", async (t) => {
+  const directory = await fixture(); t.after(() => rm(directory,{recursive:true,force:true}));
+  const graphPath = path.join(directory,"graph-plan.json");
+  const graph = JSON.parse(await (await import("node:fs/promises")).readFile(graphPath,"utf8"));
+  graph.entry_routing = {route:"graph",route_reasons:["存在多个独立交付单元"],validator_mode:"graph",selected_by:"model"};
+  await writeFile(graphPath,JSON.stringify(graph));
+  const value = await loadSnapshot(directory);
+  assert.deepEqual(value.routing,graph.entry_routing);
 });
 
 test("dashboard exposes unattended mode without fabricating approval", async (t) => {

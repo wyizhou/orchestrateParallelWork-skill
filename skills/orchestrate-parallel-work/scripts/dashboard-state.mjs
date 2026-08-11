@@ -247,6 +247,7 @@ export async function loadSnapshot(runDir) {
   if (nodeRunsRaw?.coordinator_agent_instance_id) activeAgentIds.add(nodeRunsRaw.coordinator_agent_instance_id);
   const controlMode = graph.control_mode === "unattended" ? "unattended" : "approval";
   const authorizationStatus = controlMode === "unattended" ? "approval_not_required" : (approval?.status ?? "awaiting_user_approval");
+  const entryRouting = graph.entry_routing ?? { route: "graph", route_reasons: ["历史 Graph 计划未记录入口路由证据"], validator_mode: "graph", historical: true };
   return {
     revision: state.revision ?? run.revision ?? 0,
     updated_at: state.updated_at ?? run.updated_at ?? null,
@@ -255,6 +256,7 @@ export async function loadSnapshot(runDir) {
     state,
     approval,
     control: { mode: controlMode, approval_required: controlMode === "approval", authorization_status: authorizationStatus },
+    routing: entryRouting,
     capacity: { hard_limit: 15, platform: platformCapacity, permission: permissionCapacity, effective: effectiveCapacity },
     counts: {
       agent_roles: agentTypes.length,

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://orchestrate-parallel-work.local/schemas/entry-routing-request.schema.json",
+  "title": "Entry Routing Request v1",
+  "type": "object",
+  "required": ["schema_version", "selected_by", "caller_requested_route", "facts"],
+  "properties": {
+    "schema_version": { "const": "1.1" },
+    "selected_by": { "const": "model" },
+    "caller_requested_route": { "enum": ["auto", "graph"] },
+    "facts": { "$ref": "entry-routing.schema.json#/$defs/facts" }
+  },
+  "additionalProperties": false
+}
